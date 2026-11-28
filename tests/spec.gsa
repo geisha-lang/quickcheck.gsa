@@ -1,0 +1,392 @@
+use quickcheck.{
+    Gen, Property, CheckConfig, CheckResult, PropOutcome,
+    Passed, GaveUp, Failed,
+    Show, Arbitrary, Shrink, show, arbitrary, shrink,
+    runGen, genSample, genSamples,
+    genPure, genMap, genAp, genBind, genZip, genZip3,
+    genSized, genResize, genScale,
+    genChooseInt, genChooseInt64, genBool, genChar,
+    genAsciiAlpha, genAsciiAlphaNum, genAsciiPrintable,
+    genOneOf, genElements, genFrequency, genSuchThat,
+    genListOfLen, genList, genNonEmptyList, genOption, genResult,
+    genString, genStringOf,
+    defaultConfig, withNumTests, withMaxSize, withSeed, withMaxShrinks,
+    propBool, propExpect, propImply, propEq,
+    forAll, forAllOutcome, forAllGen, forAllGenOutcome, forAllNoShrink,
+    quickCheck, quickCheckWith, isPassed, isFailed,
+    formatCheckResult, assertQuickCheck, assertQuickCheckWith
+}
+use std.option.{Option, Some, None, mapOption}
+use std.result.{Result, Ok, Err, mapResult}
+use std.list.{listLen, listRev, listAppend, listMap, listFold}
+use std.str.{intToStr, strContains}
+use std.control.{(<$>), (<*>), (>>=), pure}
+use sys.io.eprintLn
+use sys.proc.exit
+
+def assertTrue(name: String, cond: Bool): Void =
+    if (!cond) {
+        eprintLn("FAIL [" + name + "]: expected true");
+        exit(1)
+    } else ()
+
+def assertEqStr(name: String, expected: String, actual: String): Void =
+    if (expected != actual) {
+        eprintLn("FAIL [" + name + "]: expected '" + expected + "', got '" + actual + "'");
+        exit(1)
+    } else ()
+
+def assertEqInt(name: String, expected: Int, actual: Int): Void =
+    if (expected != actual) {
+        eprintLn("FAIL [" + name + "]: expected " + intToStr(expected) + ", got " + intToStr(actual));
+        exit(1)
+    } else ()
+
+def listEqInt(xs: List Int, ys: List Int): Bool = match (xs, ys) {
+    (Nil, Nil) -> true,
+    (Cons(a, ta), Cons(b, tb)) -> a == b && listEqInt(ta, tb),
+    _ -> false,
+}
+
+def insertSorted(x: Int, xs: List Int): List Int = match xs {
+    Nil -> [x],
+    Cons(h, t) -> if (x <= h) Cons(x, xs) else Cons(h, insertSorted(x, t)),
+}
+
+def sortInts(xs: List Int): List Int = match xs {
+    Nil -> Nil,
+    Cons(h, t) -> insertSorted(h, sortInts(t)),
+}
+
+def isSorted(xs: List Int): Bool = match xs {
+    Nil -> true,
+    Cons(_, Nil) -> true,
+    Cons(a, Cons(b, rest)) -> a <= b && isSorted(Cons(b, rest)),
+}
+
+def listSum(xs: List Int): Int =
+    listFold(xs, 0, (acc, x) -> acc + x)
+
+def listContainsInt(xs: List Int, target: Int): Bool = match xs {
+    Nil -> false,
+    Cons(h, t) -> if (h == target) true else listContainsInt(t, target),
+}
+
+def hasDuplicateInt(xs: List Int): Bool = match xs {
+    Nil -> false,
+    Cons(h, t) -> if (listContainsInt(t, h)) true else hasDuplicateInt(t),
+}
+
+def main(): Void = {
+    // ========================================================================
+    // 1. Generator Distribution & Combinators
+    // ========================================================================
+    let samples = genSamples(genChooseInt(-10, 10), intToI64(12345), 20, 400);
+    assertEqInt("choose_count", 400, listLen(samples));
+    let sawNeg = cellNew(false);
+    let sawZero = cellNew(false);
+    let sawPos = cellNew(false);
+    let allInRange = cellNew(true);
+    let cur = cellNew(samples);
+    let running = cellNew(true);
+    while (cellGet(running)) {
+        match cellGet(cur) {
+            Nil -> cellSet(running, false),
+            Cons(v, rest) -> {
+                if (v < -10 || v > 10) cellSet(allInRange, false) else ();
+                if (v < 0) cellSet(sawNeg, true) else ();
+                if (v == 0) cellSet(sawZero, true) else ();
+                if (v > 0) cellSet(sawPos, true) else ();
+                cellSet(cur, rest)
+            },
+        }
+    };
+    assertTrue("choose_in_range", cellGet(allInRange));
+    assertTrue("choose_saw_neg", cellGet(sawNeg));
+    assertTrue("choose_saw_zero", cellGet(sawZero));
+    assertTrue("choose_saw_pos", cellGet(sawPos));
+
+    // Full 32-bit range safety (no Int overflow in span calculation)
+    let wideSamples = genSamples(genChooseInt(-2000000000, 2000000000), intToI64(99), 10, 50);
+    assertEqInt("wide_choose_count", 50, listLen(wideSamples));
+
+    // Bool balance check
+    let bools = genSamples(genBool(), intToI64(777), 10, 200);
+    let trueCount = listFold(bools, 0, (acc, b) -> if (b) acc + 1 else acc);
+    assertTrue("bool_balance", trueCount >= 60 && trueCount <= 140);
+
+    // Weighted frequency distribution check (9:1)
+    let freqGen = genFrequency([(9, genPure(1)), (1, genPure(2))]);
+    let freqSamples = genSamples(freqGen, intToI64(2026), 10, 300);
+    let ones = listFold(freqSamples, 0, (acc, x) -> if (x == 1) acc + 1 else acc);
+    assertTrue("freq_weighted_heavy", ones >= 230 && ones < 300);
+
+    // genOneOf & genElements
+    let oneOfSamples = genSamples(genOneOf([genPure(10), genPure(20), genPure(30)]), intToI64(55), 10, 60);
+    let elemSamples = genSamples(genElements([10, 20, 30]), intToI64(55), 10, 60);
+    assertTrue("oneOf_matches_elements", listEqInt(oneOfSamples, elemSamples));
+
+    // genSized, genResize, genScale
+    let sizedGen = genSized((sz) -> genPure(sz));
+    assertEqInt("genSized", 17, genSample(sizedGen, intToI64(1), 17));
+    assertEqInt("genResize", 5, genSample(genResize(5, sizedGen), intToI64(1), 99));
+    assertEqInt("genScale", 20, genSample(genScale((s) -> s * 2, sizedGen), intToI64(1), 10));
+
+    // Functor / Applicative / Monad instances on Gen
+    let addGen = ((a: Int) -> (b: Int) -> a + b) <$> pure(15) <*> pure(27);
+    assertEqInt("gen_applicative", 42, genSample(addGen, intToI64(1), 10));
+    let bindGen = genChooseInt(1, 5) >>= (n) -> genListOfLen(n, genPure(n));
+    let boundList = genSample(bindGen, intToI64(7), 10);
+    assertTrue("gen_monad_len", listLen(boundList) >= 1 && listLen(boundList) <= 5);
+
+    // genSuchThat
+    let evenOpt = genSample(genSuchThat(genChooseInt(1, 100), (n) -> n % 2 == 0), intToI64(3), 10);
+    assertTrue("genSuchThat_found_even", match evenOpt { Some(v) -> v % 2 == 0, None -> false });
+    let impossibleOpt = genSample(genSuchThat(genChooseInt(1, 10), (n) -> n > 100), intToI64(3), 10);
+    assertTrue("genSuchThat_none", match impossibleOpt { None -> true, Some(_) -> false });
+
+    // genNonEmptyList & genStringOf
+    let nonEmpty = genSample(genNonEmptyList(genChooseInt(0, 9)), intToI64(11), 0);
+    assertTrue("genNonEmptyList_min1", listLen(nonEmpty) >= 1);
+    let alphaStr = genSample(genResize(12, genStringOf(genAsciiAlpha())), intToI64(13), 12);
+    assertTrue("genStringOf_len", strLen(alphaStr) <= 12);
+
+    // ========================================================================
+    // 2. Deterministic Seed Reproduction
+    // ========================================================================
+    let s1 = genSamples(genList(genChooseInt(-50, 50)), intToI64(987654), 15, 20);
+    let s2 = genSamples(genList(genChooseInt(-50, 50)), intToI64(987654), 15, 20);
+    assertEqStr("seed_repro_samples", show(s1), show(s2));
+
+    let s3 = genSamples(genList(genChooseInt(-50, 50)), intToI64(987655), 15, 20);
+    assertTrue("different_seed_differs", show(s1) != show(s3));
+
+    // ========================================================================
+    // 3. Failing Properties & Minimal Shrinking Verification
+    // ========================================================================
+    let cfg = withSeed(withMaxSize(withNumTests(defaultConfig(), 200), 40), intToI64(42));
+
+    // 3a. Int positive threshold -> shrinks to exact 10
+    let failIntPos = quickCheckWith(cfg, forAll((n: Int) -> n < 10));
+    match failIntPos {
+        Failed { numTests, numShrinks, seed, reason, original, minimal } -> {
+            assertEqStr("shrink_int_pos_min", "10", minimal);
+            assertTrue("shrink_int_pos_tests", numTests >= 1);
+            assertEqStr("shrink_int_pos_seed", "42", show(seed));
+            let report = formatCheckResult("int_lt_10", failIntPos);
+            assertTrue("report_has_seed", strContains(report, "seed=42"));
+            assertTrue("report_has_minimal", strContains(report, "minimal:   10"));
+            assertTrue("report_has_original", strContains(report, "original:  " + original));
+            assertTrue("report_has_reproduce", strContains(report, "reproduce:"));
+            // Exact seed reproduction
+            let repro = quickCheckWith(withSeed(cfg, seed), forAll((n: Int) -> n < 10));
+            assertEqStr("seed_repro_fail_report", report, formatCheckResult("int_lt_10", repro));
+            let _ = (numShrinks, reason);
+            ()
+        },
+        _ -> assertTrue("shrink_int_pos_must_fail", false),
+    };
+
+    // 3b. Int negative threshold -> shrinks to exact -5
+    let failIntNeg = quickCheckWith(cfg, forAll((n: Int) -> n > -5));
+    match failIntNeg {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_int_neg_min", "-5", minimal),
+        _ -> assertTrue("shrink_int_neg_must_fail", false),
+    };
+
+    // 3c. Bool -> shrinks/fails at true
+    let failBool = quickCheckWith(cfg, forAll((b: Bool) -> !b));
+    match failBool {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_bool_min", "true", minimal),
+        _ -> assertTrue("shrink_bool_must_fail", false),
+    };
+
+    // 3d. String -> length < 3 fails and shrinks to "\"aaa\""
+    let failStr = quickCheckWith(cfg, forAll((s: String) -> strLen(s) < 3));
+    match failStr {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_str_min", "\"aaa\"", minimal),
+        _ -> assertTrue("shrink_str_must_fail", false),
+    };
+
+    // 3e. List Int -> length < 2 fails and shrinks to "[0, 0]"
+    let failListLen = quickCheckWith(cfg, forAll((xs: List Int) -> listLen(xs) < 2));
+    match failListLen {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_list_len_min", "[0, 0]", minimal),
+        _ -> assertTrue("shrink_list_len_must_fail", false),
+    };
+
+    // 3f. List Int -> no duplicates fails and shrinks to a 2-element duplicate pair
+    let dupCfg = withSeed(withMaxSize(withNumTests(defaultConfig(), 300), 15), intToI64(7));
+    let failDup = quickCheckWith(dupCfg, forAll((xs: List Int) -> !hasDuplicateInt(xs)));
+    match failDup {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original, minimal } -> {
+            assertEqStr("shrink_list_dup_min", "[1, 1]", minimal);
+            assertTrue("shrink_list_dup_shorter_or_eq", strLen(minimal) <= strLen(original))
+        },
+        _ -> assertTrue("shrink_list_dup_must_fail", false),
+    };
+
+    // 3g. Option Int -> shrinks to "Some(5)"
+    let failOpt = quickCheckWith(cfg, forAll((opt: Option Int) -> match opt {
+        None -> true,
+        Some(x) -> x < 5,
+    }));
+    match failOpt {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_opt_min", "Some(5)", minimal),
+        _ -> assertTrue("shrink_opt_must_fail", false),
+    };
+
+    // 3h. Result Int String -> shrinks to "Ok(1)"
+    let failRes = quickCheckWith(cfg, forAll((r: Result Int String) -> match r {
+        Ok(x) -> x <= 0,
+        Err(_) -> true,
+    }));
+    match failRes {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_res_min", "Ok(1)", minimal),
+        _ -> assertTrue("shrink_res_must_fail", false),
+    };
+
+    // 3i. 2-Tuple (Int, Int) -> a > 2 && b > 3 fails and shrinks to "(3, 4)"
+    let failPair = quickCheckWith(cfg, forAll((p: (Int, Int)) -> {
+        let (a, b) = p;
+        !(a > 2 && b > 3)
+    }));
+    match failPair {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_pair_min", "(3, 4)", minimal),
+        _ -> assertTrue("shrink_pair_must_fail", false),
+    };
+
+    // 3j. 3-Tuple (Int, Bool, List Int) -> shrinks to "(4, true, [0])"
+    let failTriple = quickCheckWith(cfg, forAll((t: (Int, Bool, List Int)) -> {
+        let (n, b, xs) = t;
+        !(b && n > 3 && listLen(xs) >= 1)
+    }));
+    match failTriple {
+        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+            assertEqStr("shrink_triple_min", "(4, true, [0])", minimal),
+        _ -> assertTrue("shrink_triple_must_fail", false),
+    };
+
+    // 3k. Precondition discard & GaveUp
+    let gaveUpRes = quickCheckWith(
+        withNumTests(defaultConfig(), 10),
+        forAllOutcome((n: Int) -> propImply(n > 1000000 && n < 0, () -> propBool(true)))
+    );
+    match gaveUpRes {
+        GaveUp { numTests: _, discarded, seed: _ } -> assertTrue("gave_up_discarded", discarded > 100),
+        _ -> assertTrue("must_give_up", false),
+    };
+
+    // ========================================================================
+    // 4. Standard Library & Algebraic Laws Self-Tests
+    // ========================================================================
+    let lawCfg = withSeed(withMaxSize(withNumTests(defaultConfig(), 150), 25), intToI64(2026));
+
+    // List reverse involution: rev(rev(xs)) == xs
+    assertQuickCheckWith(
+        "list_rev_involution",
+        lawCfg,
+        forAll((xs: List Int) -> listEqInt(listRev(listRev(xs)), xs))
+    );
+
+    // List reverse distributes over append: rev(xs ++ ys) == rev(ys) ++ rev(xs)
+    assertQuickCheckWith(
+        "list_rev_append",
+        lawCfg,
+        forAll((p: (List Int, List Int)) -> {
+            let (xs, ys) = p;
+            listEqInt(listRev(listAppend(xs, ys)), listAppend(listRev(ys), listRev(xs)))
+        })
+    );
+
+    // List append length homomorphism
+    assertQuickCheckWith(
+        "list_append_len",
+        lawCfg,
+        forAllOutcome((p: (List Int, List Int)) -> {
+            let (xs, ys) = p;
+            propEq(listLen(xs) + listLen(ys), listLen(listAppend(xs, ys)))
+        })
+    );
+
+    // List map fusion
+    assertQuickCheckWith(
+        "list_map_fusion",
+        lawCfg,
+        forAll((xs: List Int) -> {
+            let f = (x: Int) -> x * 2 + 1;
+            let g = (x: Int) -> x - 3;
+            listEqInt(listMap(listMap(xs, f), g), listMap(xs, (x) -> g(f(x))))
+        })
+    );
+
+    // Sort idempotence, sortedness, length & sum preservation
+    assertQuickCheckWith(
+        "sort_idempotent",
+        lawCfg,
+        forAll((xs: List Int) -> listEqInt(sortInts(sortInts(xs)), sortInts(xs)))
+    );
+    assertQuickCheckWith(
+        "sort_is_sorted",
+        lawCfg,
+        forAll((xs: List Int) -> isSorted(sortInts(xs)))
+    );
+    assertQuickCheckWith(
+        "sort_preserves_len_and_sum",
+        lawCfg,
+        forAll((xs: List Int) -> {
+            let s = sortInts(xs);
+            listLen(s) == listLen(xs) && listSum(s) == listSum(xs)
+        })
+    );
+
+    // String concatenation associativity & length law
+    assertQuickCheckWith(
+        "string_concat_assoc",
+        lawCfg,
+        forAllOutcome((t: (String, String, String)) -> {
+            let (a, b, c) = t;
+            propEq((a + b) + c, a + (b + c))
+        })
+    );
+    assertQuickCheckWith(
+        "string_concat_len",
+        lawCfg,
+        forAllOutcome((p: (String, String)) -> {
+            let (a, b) = p;
+            propEq(strLen(a) + strLen(b), strLen(a + b))
+        })
+    );
+
+    // Option & Result functor identity
+    assertQuickCheckWith(
+        "option_map_id",
+        lawCfg,
+        forAll((opt: Option Int) -> show(mapOption(opt, (x) -> x)) == show(opt))
+    );
+    assertQuickCheckWith(
+        "result_map_id",
+        lawCfg,
+        forAll((r: Result Int String) -> show(mapResult(r, (x) -> x)) == show(r))
+    );
+
+    // Implication precondition passing case
+    assertQuickCheckWith(
+        "imply_positive_square",
+        lawCfg,
+        forAllOutcome((n: Int) -> propImply(n > 0 && n < 1000, () -> propBool(n * n >= n)))
+    );
+
+    // quickCheck defaultConfig smoke check
+    assertTrue("quickcheck_default_pass", isPassed(quickCheck(forAll((x: Int) -> x + 0 == x))));
+    assertTrue("quickcheck_default_fail", isFailed(quickCheck(forAll((x: Int) -> x == 0))));
+
+    printLn("quickcheck spec: all tests passed")
+}
