@@ -14,13 +14,21 @@ use sys.proc.exit
 // Internal Helpers
 // ============================================================================
 
-def intMin(): Int = -2147483647 - 1
+verified def intMin(): Int
+    ensures r -> r == -2147483647 - 1
+= -2147483647 - 1
 
-def maxInt(a: Int, b: Int): Int = if (a >= b) a else b
+verified def maxInt(a: Int, b: Int): Int
+    ensures r -> r >= a && r >= b && (r == a || r == b)
+= if (a >= b) a else b
 
-def minInt(a: Int, b: Int): Int = if (a <= b) a else b
+verified def minInt(a: Int, b: Int): Int
+    ensures r -> r <= a && r <= b && (r == a || r == b)
+= if (a <= b) a else b
 
-def clampSize(sz: Int): Int = if (sz < 0) 0 else sz
+verified def clampSize(sz: Int): Int
+    ensures r -> r >= 0 && ((sz >= 0) ==> (r == sz))
+= if (sz < 0) 0 else sz
 
 def panicGen(msg: String): a = {
     eprintLn("quickcheck error: " + msg);
@@ -29,7 +37,7 @@ def panicGen(msg: String): a = {
 }
 
 /// Split a deterministic `Rng` into two independent `Rng` streams.
-pub def splitRng(rng: Rng): (Rng, Rng) = {
+pub verified def splitRng(rng: Rng): (Rng, Rng) = {
     let (s1, r1) = nextI64(rng);
     let (s2, _) = nextI64(r1);
     (fromSeed(s1), fromSeed(s2))
@@ -45,43 +53,42 @@ pub data Gen a {
 }
 
 /// Execute a generator with the given `Rng` and size hint, returning the generated value and updated `Rng`.
-pub def runGen(g: Gen a, rng: Rng, size: Int): (a, Rng) = match g {
+pub verified def runGen(g: Gen a, rng: Rng, size: Int): (a, Rng) = match g {
     Gen(f) -> f(rng, clampSize(size)),
 }
 
 /// Generate a single sample from `g` using a deterministic `seed` and `size` hint.
-pub def genSample(g: Gen a, seed: Int64, size: Int): a = {
+pub verified def genSample(g: Gen a, seed: Int64, size: Int): a = {
     let (v, _) = runGen(g, fromSeed(seed), size);
     v
 }
 
+verified def genSamplesLoop(g: Gen a, rng: Rng, size: Int, rem: Int, acc: List a): List a
+    requires rem >= 0
+    decreases rem
+= if (rem <= 0) listRev(acc)
+    else {
+        let (v, r2) = runGen(g, rng, size);
+        genSamplesLoop(g, r2, size, rem - 1, Cons(v, acc))
+    }
+
 /// Generate `count` samples from `g` using a deterministic `seed` and `size` hint.
-pub def genSamples(g: Gen a, seed: Int64, size: Int, count: Int): List a = {
-    let rngCell = cellNew(fromSeed(seed));
-    let acc = cellNew(Nil);
-    let i = cellNew(0);
-    while (cellGet(i) < count) {
-        let (v, r2) = runGen(g, cellGet(rngCell), size);
-        cellSet(rngCell, r2);
-        cellSet(acc, Cons(v, cellGet(acc)));
-        cellSet(i, cellGet(i) + 1)
-    };
-    listRev(cellGet(acc))
-}
+pub verified def genSamples(g: Gen a, seed: Int64, size: Int, count: Int): List a =
+    genSamplesLoop(g, fromSeed(seed), size, maxInt(0, count), Nil)
 
 /// Lift a constant value into a `Gen` without consuming randomness.
-pub def genPure(x: a): Gen a =
+pub verified def genPure(x: a): Gen a =
     Gen((rng, _) -> (x, rng))
 
 /// Transform the output of a generator with a pure function.
-pub def genMap(f: a -> b, g: Gen a): Gen b =
+pub verified def genMap(f: a -> b, g: Gen a): Gen b =
     Gen((rng, sz) -> {
         let (a, r2) = runGen(g, rng, sz);
         (f(a), r2)
     })
 
 /// Apply a generated function to a generated argument.
-pub def genAp(gf: Gen (a -> b), ga: Gen a): Gen b =
+pub verified def genAp(gf: Gen (a -> b), ga: Gen a): Gen b =
     Gen((rng, sz) -> {
         let (f, r1) = runGen(gf, rng, sz);
         let (a, r2) = runGen(ga, r1, sz);
@@ -89,7 +96,7 @@ pub def genAp(gf: Gen (a -> b), ga: Gen a): Gen b =
     })
 
 /// Monadic bind: feed the output of `ga` into a dependent generator `k`.
-pub def genBind(ga: Gen a, k: a -> Gen b): Gen b =
+pub verified def genBind(ga: Gen a, k: a -> Gen b): Gen b =
     Gen((rng, sz) -> {
         let (a, r1) = runGen(ga, rng, sz);
         runGen(k(a), r1, sz)
@@ -109,7 +116,7 @@ pub instance Monad Gen {
 }
 
 /// Combine two generators into a 2-tuple generator.
-pub def genZip(ga: Gen a, gb: Gen b): Gen (a, b) =
+pub verified def genZip(ga: Gen a, gb: Gen b): Gen (a, b) =
     Gen((rng, sz) -> {
         let (a, r1) = runGen(ga, rng, sz);
         let (b, r2) = runGen(gb, r1, sz);
@@ -117,7 +124,7 @@ pub def genZip(ga: Gen a, gb: Gen b): Gen (a, b) =
     })
 
 /// Combine three generators into a 3-tuple generator.
-pub def genZip3(ga: Gen a, gb: Gen b, gc: Gen c): Gen (a, b, c) =
+pub verified def genZip3(ga: Gen a, gb: Gen b, gc: Gen c): Gen (a, b, c) =
     Gen((rng, sz) -> {
         let (a, r1) = runGen(ga, rng, sz);
         let (b, r2) = runGen(gb, r1, sz);
@@ -126,20 +133,20 @@ pub def genZip3(ga: Gen a, gb: Gen b, gc: Gen c): Gen (a, b, c) =
     })
 
 /// Build a generator that depends on the current size hint.
-pub def genSized(f: Int -> Gen a): Gen a =
+pub verified def genSized(f: Int -> Gen a): Gen a =
     Gen((rng, sz) -> runGen(f(sz), rng, sz))
 
 /// Override the size hint passed to a generator.
-pub def genResize(newSize: Int, g: Gen a): Gen a =
+pub verified def genResize(newSize: Int, g: Gen a): Gen a =
     Gen((rng, _) -> runGen(g, rng, clampSize(newSize)))
 
 /// Transform the current size hint before running a generator.
-pub def genScale(f: Int -> Int, g: Gen a): Gen a =
+pub verified def genScale(f: Int -> Int, g: Gen a): Gen a =
     Gen((rng, sz) -> runGen(g, rng, clampSize(f(sz))))
 
 /// Generate a uniformly distributed 32-bit `Int` in the inclusive range `[lo, hi]`.
 /// Safe across the full 32-bit signed integer range without overflow.
-pub def genChooseInt(lo: Int, hi: Int): Gen Int =
+pub verified def genChooseInt(lo: Int, hi: Int): Gen Int =
     Gen((rng, _) ->
         if (hi <= lo) {
             let (_, r2) = nextI64(rng);
@@ -155,12 +162,12 @@ pub def genChooseInt(lo: Int, hi: Int): Gen Int =
         }
     )
 
-def u64Le(a: Int64, b: Int64): Bool = {
+verified def u64Le(a: Int64, b: Int64): Bool = {
     let signBit = intToI64(1) << 63;
     (a ^ signBit) <= (b ^ signBit)
 }
 
-def u64MaskFor(diff: Int64): Int64 = {
+verified def u64MaskFor(diff: Int64): Int64 = {
     let m1 = diff | (diff >>> 1);
     let m2 = m1 | (m1 >>> 2);
     let m3 = m2 | (m2 >>> 4);
@@ -171,7 +178,7 @@ def u64MaskFor(diff: Int64): Int64 = {
 
 /// Generate a uniformly distributed `Int64` in the inclusive range `[lo, hi]`.
 /// Uses unbiased 64-bit unsigned bitmask rejection sampling across the entire `Int64` domain.
-pub def genChooseInt64(lo: Int64, hi: Int64): Gen Int64 =
+pub verified def genChooseInt64(lo: Int64, hi: Int64): Gen Int64 =
     Gen((rng, _) ->
         if (hi <= lo) {
             let (_, r2) = nextI64(rng);
@@ -200,22 +207,22 @@ pub def genChooseInt64(lo: Int64, hi: Int64): Gen Int64 =
     )
 
 /// Generate a uniformly distributed `Bool`.
-pub def genBool(): Gen Bool =
+pub verified def genBool(): Gen Bool =
     Gen((rng, _) -> nextBool(rng))
 
 /// Generate a printable ASCII `Char` in the range `32..126` (`' '` through `'~'`).
-pub def genAsciiPrintable(): Gen Char =
+pub verified def genAsciiPrintable(): Gen Char =
     genMap((b) -> intToChar(b), genChooseInt(32, 126))
 
 /// Generate an ASCII alphabetic `Char` (`'a'..'z'` or `'A'..'Z'`).
-pub def genAsciiAlpha(): Gen Char =
+pub verified def genAsciiAlpha(): Gen Char =
     genBind(genChooseInt(0, 51), (idx) ->
         if (idx < 26) genPure(intToChar(97 + idx))
         else genPure(intToChar(65 + (idx - 26)))
     )
 
 /// Generate an ASCII alphanumeric `Char` (`'a'..'z'`, `'A'..'Z'`, or `'0'..'9'`).
-pub def genAsciiAlphaNum(): Gen Char =
+pub verified def genAsciiAlphaNum(): Gen Char =
     genBind(genChooseInt(0, 61), (idx) ->
         if (idx < 26) genPure(intToChar(97 + idx))
         else if (idx < 52) genPure(intToChar(65 + (idx - 26)))
@@ -223,7 +230,7 @@ pub def genAsciiAlphaNum(): Gen Char =
     )
 
 /// Uniformly pick one generator from a non-empty list of generators.
-pub def genOneOf(gs: List (Gen a)): Gen a =
+pub verified def genOneOf(gs: List (Gen a)): Gen a =
     Gen((rng, sz) -> {
         let len = listLen(gs);
         if (len <= 0) {
@@ -238,7 +245,7 @@ pub def genOneOf(gs: List (Gen a)): Gen a =
     })
 
 /// Uniformly pick one element from a non-empty list of values.
-pub def genElements(xs: List a): Gen a =
+pub verified def genElements(xs: List a): Gen a =
     Gen((rng, _) -> {
         let len = listLen(xs);
         if (len <= 0) {
@@ -252,24 +259,23 @@ pub def genElements(xs: List a): Gen a =
         }
     })
 
-def int64Max(): Int64 = {
+verified def int64Max(): Int64 = {
     let half = intToI64(1) << 62;
     (half - intToI64(1)) + half
 }
 
-def sumWeights(weighted: List (Int, Gen a), acc: Int64): Int64 = match weighted {
-    Nil -> acc,
+verified def sumWeightsOpt(weighted: List (Int, Gen a), acc: Int64): Option Int64
+    requires acc >= intToI64(0)
+= match weighted {
+    Nil -> Some(acc),
     Cons((w, _), rest) -> {
         let eff = intToI64(maxInt(0, w));
-        if (acc > int64Max() - eff) {
-            panicGen("genFrequency total weight overflows Int64")
-        } else {
-            sumWeights(rest, acc + eff)
-        }
+        if (acc > int64Max() - eff) None
+        else sumWeightsOpt(rest, acc + eff)
     },
 }
 
-def pickWeighted(weighted: List (Int, Gen a), target: Int64): Option (Gen a) = match weighted {
+verified def pickWeighted(weighted: List (Int, Gen a), target: Int64): Option (Gen a) = match weighted {
     Nil -> None,
     Cons((w, g), rest) -> {
         let eff = intToI64(maxInt(0, w));
@@ -279,22 +285,25 @@ def pickWeighted(weighted: List (Int, Gen a), target: Int64): Option (Gen a) = m
 }
 
 /// Pick a generator according to positive integer weights (summed in `Int64` to prevent 32-bit overflow).
-pub def genFrequency(weighted: List (Int, Gen a)): Gen a =
+pub verified def genFrequency(weighted: List (Int, Gen a)): Gen a =
     Gen((rng, sz) -> {
-        let total = sumWeights(weighted, intToI64(0));
-        if (total <= intToI64(0)) {
-            panicGen("genFrequency requires at least one positive weight")
-        } else {
-            let (pick, r1) = runGen(genChooseInt64(intToI64(0), total - intToI64(1)), rng, sz);
-            match pickWeighted(weighted, pick) {
-                Some(g) -> runGen(g, r1, sz),
-                None -> panicGen("genFrequency weight selection failed"),
-            }
+        match sumWeightsOpt(weighted, intToI64(0)) {
+            None -> panicGen("genFrequency total weight overflows Int64"),
+            Some(total) ->
+                if (total <= intToI64(0)) {
+                    panicGen("genFrequency requires at least one positive weight")
+                } else {
+                    let (pick, r1) = runGen(genChooseInt64(intToI64(0), total - intToI64(1)), rng, sz);
+                    match pickWeighted(weighted, pick) {
+                        Some(g) -> runGen(g, r1, sz),
+                        None -> panicGen("genFrequency weight selection failed"),
+                    }
+                },
         }
     })
 
 /// Default character generator: printable ASCII biased toward lowercase, digits, and space.
-pub def genChar(): Gen Char =
+pub verified def genChar(): Gen Char =
     genFrequency([
         (5, genMap((b) -> intToChar(b), genChooseInt(97, 122))),
         (2, genMap((b) -> intToChar(b), genChooseInt(65, 90))),
@@ -302,86 +311,81 @@ pub def genChar(): Gen Char =
         (1, genAsciiPrintable()),
     ])
 
+verified def genSuchThatLoop(g: Gen a, pred: a -> Bool, rng: Rng, sz: Int, attempt: Int): (Option a, Rng)
+    requires 0 <= attempt && attempt <= 100
+    decreases 100 - attempt
+= if (attempt >= 100) (None, rng)
+    else {
+        let trySz = if (sz <= 2147483647 - attempt) sz + attempt else 2147483647;
+        let (v, r2) = runGen(g, rng, trySz);
+        if (pred(v)) (Some(v), r2)
+        else genSuchThatLoop(g, pred, r2, sz, attempt + 1)
+    }
+
 /// Attempt up to `100` times to generate a value satisfying `pred`, returning `None` if unsuccessful.
-pub def genSuchThat(g: Gen a, pred: a -> Bool): Gen (Option a) =
-    Gen((rng, sz) -> {
-        let curRng = cellNew(rng);
-        let found = cellNew(None);
-        let attempt = cellNew(0);
-        while (cellGet(attempt) < 100 && match cellGet(found) { Some(_) -> false, None -> true }) {
-            let trySz = sz + cellGet(attempt);
-            let (v, r2) = runGen(g, cellGet(curRng), trySz);
-            cellSet(curRng, r2);
-            if (pred(v)) {
-                cellSet(found, Some(v))
-            } else ();
-            cellSet(attempt, cellGet(attempt) + 1)
-        };
-        (cellGet(found), cellGet(curRng))
-    })
+pub verified def genSuchThat(g: Gen a, pred: a -> Bool): Gen (Option a) =
+    Gen((rng, sz) -> genSuchThatLoop(g, pred, rng, sz, 0))
+
+verified def genListOfLenLoop(g: Gen a, rng: Rng, sz: Int, rem: Int, acc: List a): (List a, Rng)
+    requires rem >= 0
+    decreases rem
+= if (rem <= 0) (listRev(acc), rng)
+    else {
+        let (v, r2) = runGen(g, rng, sz);
+        genListOfLenLoop(g, r2, sz, rem - 1, Cons(v, acc))
+    }
 
 /// Generate a `List` of exact length `n` using element generator `g`.
-pub def genListOfLen(n: Int, g: Gen a): Gen (List a) =
-    Gen((rng, sz) -> {
-        let count = if (n < 0) 0 else n;
-        let curRng = cellNew(rng);
-        let acc = cellNew(Nil);
-        let i = cellNew(0);
-        while (cellGet(i) < count) {
-            let (v, r2) = runGen(g, cellGet(curRng), sz);
-            cellSet(curRng, r2);
-            cellSet(acc, Cons(v, cellGet(acc)));
-            cellSet(i, cellGet(i) + 1)
-        };
-        (listRev(cellGet(acc)), cellGet(curRng))
-    })
+pub verified def genListOfLen(n: Int, g: Gen a): Gen (List a) =
+    Gen((rng, sz) -> genListOfLenLoop(g, rng, sz, maxInt(0, n), Nil))
 
 /// Generate a `List` whose length is chosen uniformly from `[0, size]`.
-pub def genList(g: Gen a): Gen (List a) =
+pub verified def genList(g: Gen a): Gen (List a) =
     genSized((sz) ->
         genBind(genChooseInt(0, clampSize(sz)), (n) -> genListOfLen(n, g))
     )
 
 /// Generate a non-empty `List` whose length is chosen uniformly from `[1, max(1, size)]`.
-pub def genNonEmptyList(g: Gen a): Gen (List a) =
+pub verified def genNonEmptyList(g: Gen a): Gen (List a) =
     genSized((sz) ->
         genBind(genChooseInt(1, maxInt(1, sz)), (n) -> genListOfLen(n, g))
     )
 
 /// Generate an `Option a`, producing `None` ~20% of the time and `Some(x)` otherwise.
-pub def genOption(g: Gen a): Gen (Option a) =
+pub verified def genOption(g: Gen a): Gen (Option a) =
     genFrequency([
         (1, genPure(None)),
         (4, genMap((x) -> Some(x), g)),
     ])
 
 /// Generate a `Result a e`, choosing `Ok` or `Err` with equal probability.
-pub def genResult(ga: Gen a, ge: Gen e): Gen (Result a e) =
+pub verified def genResult(ga: Gen a, ge: Gen e): Gen (Result a e) =
     genOneOf([
         genMap((x) -> Ok(x), ga),
         genMap((e) -> Err(e), ge),
     ])
 
+verified def genStringOfLoop(charGen: Gen Char, rng: Rng, sz: Int, rem: Int, buf: std.buf.StringBuf): (String, Rng)
+    requires rem >= 0
+    decreases rem
+= if (rem <= 0) (bufToString(buf), rng)
+    else {
+        let (ch, r2) = runGen(charGen, rng, sz);
+        bufPushChar(buf, ch);
+        genStringOfLoop(charGen, r2, sz, rem - 1, buf)
+    }
+
 /// Generate a `String` of length `[0, size]` using `charGen` for each character.
-pub def genStringOf(charGen: Gen Char): Gen String =
+pub verified def genStringOf(charGen: Gen Char): Gen String =
     genSized((sz) ->
         Gen((rng, _) -> {
             let (n, r1) = runGen(genChooseInt(0, clampSize(sz)), rng, sz);
-            let curRng = cellNew(r1);
-            let buf = bufNew();
-            let i = cellNew(0);
-            while (cellGet(i) < n) {
-                let (ch, r2) = runGen(charGen, cellGet(curRng), sz);
-                cellSet(curRng, r2);
-                bufPushChar(buf, ch);
-                cellSet(i, cellGet(i) + 1)
-            };
-            (bufToString(buf), cellGet(curRng))
+            genStringOfLoop(charGen, r1, sz, maxInt(0, n), bufNew())
         })
     )
 
 /// Generate a printable ASCII `String` of length `[0, size]`.
-pub def genString(): Gen String =
+pub verified def genString(): Gen String =
     genStringOf(genChar())
 
 // ============================================================================
@@ -407,10 +411,12 @@ pub concept Shrink a {
 // `Show` Instances
 // ============================================================================
 
-def hexDigitByte(nibble: Int): Int =
-    if (nibble < 10) 48 + nibble else 87 + nibble
+verified def hexDigitByte(nibble: Int): Int
+    requires 0 <= nibble && nibble <= 15
+    ensures r -> (r >= 48 && r <= 57) || (r >= 97 && r <= 102)
+= if (nibble < 10) 48 + nibble else 87 + nibble
 
-def pushEscapedByte(buf: std.buf.StringBuf, b: Int, quoteByte: Int): Void =
+verified def pushEscapedByte(buf: std.buf.StringBuf, b: Int, quoteByte: Int): Void =
     if (b == 10) bufPushStr(buf, "\\n")
     else if (b == 13) bufPushStr(buf, "\\r")
     else if (b == 9) bufPushStr(buf, "\\t")
@@ -449,16 +455,20 @@ pub instance Show Char {
     }
 }
 
+verified def pushEscapedStringBody(buf: std.buf.StringBuf, s: String, len: Int, i: Int): Void
+    requires 0 <= i && i <= len && len == strLen(s)
+    decreases len - i
+= if (i >= len) ()
+    else {
+        pushEscapedByte(buf, strByteAt(s, i), 34);
+        pushEscapedStringBody(buf, s, len, i + 1)
+    }
+
 pub instance Show String {
     def show(s) = {
         let buf = bufNew();
         bufPushByte(buf, 34);
-        let len = strLen(s);
-        let i = cellNew(0);
-        while (cellGet(i) < len) {
-            pushEscapedByte(buf, strByteAt(s, cellGet(i)), 34);
-            cellSet(i, cellGet(i) + 1)
-        };
+        pushEscapedStringBody(buf, s, strLen(s), 0);
         bufPushByte(buf, 34);
         bufToString(buf)
     }
@@ -561,7 +571,7 @@ pub instance (Arbitrary a, Arbitrary b, Arbitrary c) => Arbitrary (a, b, c) {
 // ============================================================================
 
 /// Shrink a 32-bit `Int` toward `0` via binary halving (strictly decreasing magnitude).
-def shrinkIntVal(n: Int): List Int =
+verified def shrinkIntVal(n: Int): List Int =
     if (n == 0) Nil
     else {
         let acc = cellNew(Nil);
@@ -573,7 +583,10 @@ def shrinkIntVal(n: Int): List Int =
         } else ();
         // Binary halving: n - n/2, n - n/4, ..., n - 1
         let d = cellNew(n / 2);
-        while (cellGet(d) != 0) {
+        while (cellGet(d) != 0)
+            invariant cellGet(d) >= -1073741824 && cellGet(d) <= 1073741823
+            decreases if (cellGet(d) >= 0) cellGet(d) else 0 - cellGet(d)
+        {
             let cand = n - cellGet(d);
             if (cand != 0 && cand != n) {
                 cellSet(acc, Cons(cand, cellGet(acc)))
@@ -584,7 +597,7 @@ def shrinkIntVal(n: Int): List Int =
     }
 
 /// Shrink an `Int64` toward `0` via binary halving.
-def shrinkInt64Val(n: Int64): List Int64 = {
+verified def shrinkInt64Val(n: Int64): List Int64 = {
     let zero = intToI64(0);
     let two = intToI64(2);
     if (n == zero) Nil
@@ -608,14 +621,16 @@ def shrinkInt64Val(n: Int64): List Int64 = {
 }
 
 // Strictly well-founded complexity rank for ASCII/Char shrinking ('a' is minimal).
-def charRank(code: Int): Int =
-    if (code >= 97 && code <= 122) code - 97
+verified def charRank(code: Int): Int
+    ensures r -> r >= 0
+= if (code >= 97 && code <= 122) code - 97
     else if (code >= 65 && code <= 90) 26 + (code - 65)
     else if (code >= 48 && code <= 57) 52 + (code - 48)
     else if (code == 32) 62
+    else if (code >= 2147483584 || code <= -2147483584) 2147483647
     else 63 + (if (code < 0) 0 - code else code)
 
-def shrinkCharVal(c: Char): List Char = {
+verified def shrinkCharVal(c: Char): List Char = {
     let code = charToInt(c);
     let rank = charRank(code);
     if (rank == 0) Nil
@@ -646,7 +661,9 @@ def shrinkCharVal(c: Char): List Char = {
     }
 }
 
-def stringRemoveRange(s: String, start: Int, count: Int): String = {
+verified def stringRemoveRange(s: String, start: Int, count: Int): String
+    requires 0 <= start && 0 <= count && start <= strLen(s) && count <= strLen(s) - start
+= {
     let len = strLen(s);
     let endIdx = minInt(len, start + count);
     let prefix = if (start > 0) strSlice(s, 0, start) else "";
@@ -654,7 +671,9 @@ def stringRemoveRange(s: String, start: Int, count: Int): String = {
     prefix + suffix
 }
 
-def stringReplaceByte(s: String, idx: Int, ch: Char): String = {
+verified def stringReplaceByte(s: String, idx: Int, ch: Char): String
+    requires 0 <= idx && idx < strLen(s)
+= {
     let len = strLen(s);
     let buf = bufNew();
     if (idx > 0) bufPushStr(buf, strSlice(s, 0, idx)) else ();
@@ -663,7 +682,7 @@ def stringReplaceByte(s: String, idx: Int, ch: Char): String = {
     bufToString(buf)
 }
 
-def shrinkStringVal(s: String): List String = {
+verified def shrinkStringVal(s: String): List String = {
     let len = strLen(s);
     if (len == 0) Nil
     else {
@@ -673,10 +692,16 @@ def shrinkStringVal(s: String): List String = {
         // 2. Chunk removals of size len/2, len/4, ..., 1
         let k = cellNew(len / 2);
         if (cellGet(k) == 0 && len > 1) cellSet(k, 1) else ();
-        while (cellGet(k) > 0) {
+        while (cellGet(k) > 0)
+            invariant 0 <= cellGet(k) && cellGet(k) <= len
+            decreases cellGet(k)
+        {
             let chunk = cellGet(k);
             let pos = cellNew(0);
-            while (cellGet(pos) + chunk <= len) {
+            while (cellGet(pos) <= len - chunk)
+                invariant 0 <= cellGet(pos) && cellGet(pos) <= len
+                decreases len - cellGet(pos)
+            {
                 let cand = stringRemoveRange(s, cellGet(pos), chunk);
                 if (strLen(cand) > 0 && strLen(cand) < len) {
                     cellSet(acc, Cons(cand, cellGet(acc)))
@@ -687,7 +712,10 @@ def shrinkStringVal(s: String): List String = {
         };
         // 3. Shrink individual characters in-place
         let i = cellNew(0);
-        while (cellGet(i) < len) {
+        while (cellGet(i) < len)
+            invariant 0 <= cellGet(i) && cellGet(i) <= len
+            decreases len - cellGet(i)
+        {
             let idx = cellGet(i);
             let ch = intToChar(strByteAt(s, idx));
             let cands = cellNew(shrinkCharVal(ch));
@@ -707,42 +735,34 @@ def shrinkStringVal(s: String): List String = {
     }
 }
 
-def listTake(xs: List a, n: Int): List a = {
-    let cur = cellNew(xs);
-    let acc = cellNew(Nil);
-    let rem = cellNew(n);
-    while (cellGet(rem) > 0) {
-        match cellGet(cur) {
-            Nil -> cellSet(rem, 0),
-            Cons(h, t) -> {
-                cellSet(acc, Cons(h, cellGet(acc)));
-                cellSet(cur, t);
-                cellSet(rem, cellGet(rem) - 1)
-            },
-        }
-    };
-    listRev(cellGet(acc))
-}
+verified def listTakeLoop(xs: List a, rem: Int, acc: List a): List a
+    requires rem >= 0
+    decreases rem
+= if (rem <= 0) listRev(acc)
+    else match xs {
+        Nil -> listRev(acc),
+        Cons(h, t) -> listTakeLoop(t, rem - 1, Cons(h, acc)),
+    }
 
-def listDrop(xs: List a, n: Int): List a = {
-    let cur = cellNew(xs);
-    let rem = cellNew(n);
-    while (cellGet(rem) > 0) {
-        match cellGet(cur) {
-            Nil -> cellSet(rem, 0),
-            Cons(_, t) -> {
-                cellSet(cur, t);
-                cellSet(rem, cellGet(rem) - 1)
-            },
-        }
-    };
-    cellGet(cur)
-}
+verified def listTake(xs: List a, n: Int): List a =
+    listTakeLoop(xs, maxInt(0, n), Nil)
 
-def listRemoveChunk(xs: List a, start: Int, count: Int): List a =
+verified def listDropLoop(xs: List a, rem: Int): List a
+    requires rem >= 0
+    decreases rem
+= if (rem <= 0) xs
+    else match xs {
+        Nil -> Nil,
+        Cons(_, t) -> listDropLoop(t, rem - 1),
+    }
+
+verified def listDrop(xs: List a, n: Int): List a =
+    listDropLoop(xs, maxInt(0, n))
+
+verified def listRemoveChunk(xs: List a, start: Int, count: Int): List a =
     listAppend(listTake(xs, start), listDrop(xs, start + count))
 
-def shrinkListElems(prefixRev: List a, rest: List a, shrinkElem: a -> List a, acc: List (List a)): List (List a) =
+verified def shrinkListElems(prefixRev: List a, rest: List a, shrinkElem: a -> List a, acc: List (List a)): List (List a) =
     match rest {
         Nil -> listRev(acc),
         Cons(h, t) -> {
@@ -764,7 +784,7 @@ def shrinkListElems(prefixRev: List a, rest: List a, shrinkElem: a -> List a, ac
         },
     }
 
-def shrinkListWith(xs: List a, shrinkElem: a -> List a): List (List a) = {
+verified def shrinkListWith(xs: List a, shrinkElem: a -> List a): List (List a) = {
     let len = listLen(xs);
     if (len == 0) Nil
     else {
@@ -773,10 +793,16 @@ def shrinkListWith(xs: List a, shrinkElem: a -> List a): List (List a) = {
         cellSet(acc, Cons(Nil, cellGet(acc)));
         // 2. Chunk removals of size len/2, len/4, ..., 1
         let k = cellNew(len / 2);
-        while (cellGet(k) > 0) {
+        while (cellGet(k) > 0)
+            invariant 0 <= cellGet(k) && cellGet(k) <= len
+            decreases cellGet(k)
+        {
             let chunk = cellGet(k);
             let pos = cellNew(0);
-            while (cellGet(pos) + chunk <= len) {
+            while (cellGet(pos) <= len - chunk)
+                invariant 0 <= cellGet(pos) && cellGet(pos) <= len
+                decreases len - cellGet(pos)
+            {
                 let cand = listRemoveChunk(xs, cellGet(pos), chunk);
                 if (listLen(cand) > 0 && listLen(cand) < len) {
                     cellSet(acc, Cons(cand, cellGet(acc)))
@@ -866,14 +892,15 @@ pub data CheckConfig {
 
 /// Default configuration: 100 tests, `maxSize = 100`, deterministic `seed = 42`,
 /// up to 1000 shrink steps, and `maxDiscardRatio = 10`.
-pub def defaultConfig(): CheckConfig =
-    CheckConfig {
-        numTests: 100,
-        maxSize: 100,
-        seed: intToI64(42),
-        maxShrinks: 1000,
-        maxDiscardRatio: 10,
-    }
+pub verified def defaultConfig(): CheckConfig
+    ensures r -> r.numTests == 100 && r.maxSize == 100 && r.maxShrinks == 1000 && r.maxDiscardRatio == 10
+= CheckConfig {
+    numTests: 100,
+    maxSize: 100,
+    seed: intToI64(42),
+    maxShrinks: 1000,
+    maxDiscardRatio: 10,
+}
 
 /// Create a configuration seeded from OS entropy (`std.rand.fromEntropy()`).
 pub def randomConfig(): CheckConfig = {
@@ -882,54 +909,59 @@ pub def randomConfig(): CheckConfig = {
 }
 
 /// Return a copy of `cfg` with a custom number of passing tests required.
-pub def withNumTests(cfg: CheckConfig, n: Int): CheckConfig =
-    CheckConfig {
-        numTests: maxInt(1, n),
-        maxSize: cfg.maxSize,
-        seed: cfg.seed,
-        maxShrinks: cfg.maxShrinks,
-        maxDiscardRatio: cfg.maxDiscardRatio,
-    }
+pub verified def withNumTests(cfg: CheckConfig, n: Int): CheckConfig
+    ensures r -> r.numTests >= 1 && r.numTests == maxInt(1, n)
+= CheckConfig {
+    numTests: maxInt(1, n),
+    maxSize: cfg.maxSize,
+    seed: cfg.seed,
+    maxShrinks: cfg.maxShrinks,
+    maxDiscardRatio: cfg.maxDiscardRatio,
+}
 
 /// Return a copy of `cfg` with a custom maximum generator size hint.
-pub def withMaxSize(cfg: CheckConfig, maxSize: Int): CheckConfig =
-    CheckConfig {
-        numTests: cfg.numTests,
-        maxSize: clampSize(maxSize),
-        seed: cfg.seed,
-        maxShrinks: cfg.maxShrinks,
-        maxDiscardRatio: cfg.maxDiscardRatio,
-    }
+pub verified def withMaxSize(cfg: CheckConfig, maxSize: Int): CheckConfig
+    ensures r -> r.maxSize >= 0 && r.maxSize == clampSize(maxSize)
+= CheckConfig {
+    numTests: cfg.numTests,
+    maxSize: clampSize(maxSize),
+    seed: cfg.seed,
+    maxShrinks: cfg.maxShrinks,
+    maxDiscardRatio: cfg.maxDiscardRatio,
+}
 
 /// Return a copy of `cfg` with a specific deterministic `Int64` reproduction seed.
-pub def withSeed(cfg: CheckConfig, seed: Int64): CheckConfig =
-    CheckConfig {
-        numTests: cfg.numTests,
-        maxSize: cfg.maxSize,
-        seed: seed,
-        maxShrinks: cfg.maxShrinks,
-        maxDiscardRatio: cfg.maxDiscardRatio,
-    }
+pub verified def withSeed(cfg: CheckConfig, seed: Int64): CheckConfig
+    ensures r -> r.seed == seed
+= CheckConfig {
+    numTests: cfg.numTests,
+    maxSize: cfg.maxSize,
+    seed: seed,
+    maxShrinks: cfg.maxShrinks,
+    maxDiscardRatio: cfg.maxDiscardRatio,
+}
 
 /// Return a copy of `cfg` with a custom shrink-step budget.
-pub def withMaxShrinks(cfg: CheckConfig, maxShrinks: Int): CheckConfig =
-    CheckConfig {
-        numTests: cfg.numTests,
-        maxSize: cfg.maxSize,
-        seed: cfg.seed,
-        maxShrinks: maxInt(0, maxShrinks),
-        maxDiscardRatio: cfg.maxDiscardRatio,
-    }
+pub verified def withMaxShrinks(cfg: CheckConfig, maxShrinks: Int): CheckConfig
+    ensures r -> r.maxShrinks >= 0 && r.maxShrinks == maxInt(0, maxShrinks)
+= CheckConfig {
+    numTests: cfg.numTests,
+    maxSize: cfg.maxSize,
+    seed: cfg.seed,
+    maxShrinks: maxInt(0, maxShrinks),
+    maxDiscardRatio: cfg.maxDiscardRatio,
+}
 
 /// Return a copy of `cfg` with a custom maximum discard-to-test ratio.
-pub def withMaxDiscardRatio(cfg: CheckConfig, ratio: Int): CheckConfig =
-    CheckConfig {
-        numTests: cfg.numTests,
-        maxSize: cfg.maxSize,
-        seed: cfg.seed,
-        maxShrinks: cfg.maxShrinks,
-        maxDiscardRatio: maxInt(1, ratio),
-    }
+pub verified def withMaxDiscardRatio(cfg: CheckConfig, ratio: Int): CheckConfig
+    ensures r -> r.maxDiscardRatio >= 1 && r.maxDiscardRatio == maxInt(1, ratio)
+= CheckConfig {
+    numTests: cfg.numTests,
+    maxSize: cfg.maxSize,
+    seed: cfg.seed,
+    maxShrinks: cfg.maxShrinks,
+    maxDiscardRatio: maxInt(1, ratio),
+}
 
 /// Outcome of evaluating a property on a single generated input.
 pub data PropOutcome {
@@ -939,20 +971,20 @@ pub data PropOutcome {
 }
 
 /// Lift a boolean predicate into a `PropOutcome`.
-pub def propBool(cond: Bool): PropOutcome =
+pub verified def propBool(cond: Bool): PropOutcome =
     if (cond) PropPass else PropFail("property falsified")
 
 /// Lift a boolean predicate with a custom failure reason into a `PropOutcome`.
-pub def propExpect(cond: Bool, reason: String): PropOutcome =
+pub verified def propExpect(cond: Bool, reason: String): PropOutcome =
     if (cond) PropPass else PropFail(reason)
 
 /// Precondition guard: discards the test case when `precond` is `false`,
 /// otherwise evaluates `body()`.
-pub def propImply(precond: Bool, body: () -> PropOutcome): PropOutcome =
+pub verified def propImply(precond: Bool, body: () -> PropOutcome): PropOutcome =
     if (!precond) PropDiscard else body()
 
 /// Assert equality between `expected` and `actual`, formatting both values on mismatch.
-pub def propEq(expected: a, actual: a): PropOutcome =
+pub verified def propEq(expected: a, actual: a): PropOutcome =
     if (expected == actual) PropPass
     else PropFail("expected " + show(expected) + ", got " + show(actual))
 
@@ -974,42 +1006,45 @@ pub data Property {
     Property((Rng, Int, Int) -> TrialResult),
 }
 
-def shrinkLoop(
+verified def shrinkScanCands(
+    cands: List a,
+    prop: a -> PropOutcome
+): Option (a, String) = match cands {
+    Nil -> None,
+    Cons(cand, rest) -> match prop(cand) {
+        PropFail(msg) -> Some((cand, msg)),
+        _ -> shrinkScanCands(rest, prop),
+    },
+}
+
+verified def shrinkLoopRec(
+    curVal: a,
+    curReason: String,
+    shrinker: a -> List a,
+    prop: a -> PropOutcome,
+    steps: Int,
+    maxShrinks: Int
+): (a, String, Int)
+    requires 0 <= steps
+    ensures res -> match res { (_, _, s) -> s >= 0 }
+= if (steps >= maxShrinks) (curVal, curReason, steps)
+    else match shrinkScanCands(shrinker(curVal), prop) {
+        None -> (curVal, curReason, steps),
+        Some((nextVal, nextReason)) -> shrinkLoopRec(nextVal, nextReason, shrinker, prop, steps + 1, maxShrinks),
+    }
+
+verified def shrinkLoop(
     curVal: a,
     curReason: String,
     shrinker: a -> List a,
     prop: a -> PropOutcome,
     maxShrinks: Int
-): (a, String, Int) = {
-    let bestVal = cellNew(curVal);
-    let bestReason = cellNew(curReason);
-    let steps = cellNew(0);
-    let improved = cellNew(true);
-    while (cellGet(improved) && cellGet(steps) < maxShrinks) {
-        cellSet(improved, false);
-        let cands = cellNew(shrinker(cellGet(bestVal)));
-        let scanning = cellNew(true);
-        while (cellGet(scanning)) {
-            match cellGet(cands) {
-                Nil -> cellSet(scanning, false),
-                Cons(cand, rest) -> match prop(cand) {
-                    PropFail(msg) -> {
-                        cellSet(bestVal, cand);
-                        cellSet(bestReason, msg);
-                        cellSet(steps, cellGet(steps) + 1);
-                        cellSet(improved, true);
-                        cellSet(scanning, false)
-                    },
-                    _ -> cellSet(cands, rest),
-                },
-            }
-        }
-    };
-    (cellGet(bestVal), cellGet(bestReason), cellGet(steps))
-}
+): (a, String, Int)
+    ensures res -> match res { (_, _, steps) -> steps >= 0 }
+= shrinkLoopRec(curVal, curReason, shrinker, prop, 0, maxInt(0, maxShrinks))
 
 /// Quantify a `PropOutcome`-returning property over an explicit generator, shrinker, and formatter.
-pub def forAllGenOutcome(
+pub verified def forAllGenOutcome(
     gen: Gen a,
     shrinker: a -> List a,
     shower: a -> String,
@@ -1034,7 +1069,7 @@ pub def forAllGenOutcome(
     })
 
 /// Quantify a boolean property over an explicit generator, shrinker, and formatter.
-pub def forAllGen(
+pub verified def forAllGen(
     gen: Gen a,
     shrinker: a -> List a,
     shower: a -> String,
@@ -1043,15 +1078,15 @@ pub def forAllGen(
     forAllGenOutcome(gen, shrinker, shower, (x) -> propBool(pred(x)))
 
 /// Quantify a boolean property over an explicit generator without shrinking.
-pub def forAllNoShrink(gen: Gen a, shower: a -> String, pred: a -> Bool): Property =
+pub verified def forAllNoShrink(gen: Gen a, shower: a -> String, pred: a -> Bool): Property =
     forAllGen(gen, (_) -> Nil, shower, pred)
 
 /// Quantify a boolean property over any type implementing `Arbitrary`, `Shrink`, and `Show`.
-pub def forAll(pred: a -> Bool): Property =
+pub verified def forAll(pred: a -> Bool): Property =
     forAllGen(arbitrary(), (x) -> shrink(x), (x) -> show(x), pred)
 
 /// Quantify a `PropOutcome` property over any type implementing `Arbitrary`, `Shrink`, and `Show`.
-pub def forAllOutcome(prop: a -> PropOutcome): Property =
+pub verified def forAllOutcome(prop: a -> PropOutcome): Property =
     forAllGenOutcome(arbitrary(), (x) -> shrink(x), (x) -> show(x), prop)
 
 /// Structured result returned by `quickCheck` and `quickCheckWith`.
@@ -1078,19 +1113,20 @@ pub data CheckResult {
 }
 
 /// Return `true` if `res` is `Passed`.
-pub def isPassed(res: CheckResult): Bool = match res {
+pub verified def isPassed(res: CheckResult): Bool = match res {
     Passed { numTests: _, discarded: _, seed: _ } -> true,
     _ -> false,
 }
 
 /// Return `true` if `res` is `Failed`.
-pub def isFailed(res: CheckResult): Bool = match res {
+pub verified def isFailed(res: CheckResult): Bool = match res {
     Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal: _ } -> true,
     _ -> false,
 }
 
-def computeSize(testIndex: Int, numTests: Int, maxSize: Int): Int =
-    if (maxSize <= 0) 0
+verified def computeSize(testIndex: Int, numTests: Int, maxSize: Int): Int
+    requires 0 <= testIndex && testIndex < numTests && maxSize >= 0
+= if (maxSize <= 0) 0
     else if (numTests <= 1) maxSize
     else {
         let num = intToI64(testIndex) * intToI64(maxSize);
@@ -1098,8 +1134,62 @@ def computeSize(testIndex: Int, numTests: Int, maxSize: Int): Int =
         i64ToInt(num / den)
     }
 
+verified def quickCheckLoop(
+    cfg: CheckConfig,
+    effCfg: CheckConfig,
+    prop: Property,
+    targetTests: Int,
+    effMaxSize: Int,
+    effMaxShrinks: Int,
+    maxDiscards64: Int64,
+    passed: Int,
+    discarded64: Int64,
+    rng: Rng
+): CheckResult
+    requires 0 <= passed && passed <= targetTests && targetTests >= 1 && effMaxSize >= 0 && effMaxShrinks >= 0 && maxDiscards64 >= intToI64(0) && discarded64 >= intToI64(0)
+= if (passed >= targetTests) {
+    let clampedDiscarded = if (discarded64 > intToI64(2147483647)) 2147483647 else i64ToInt(discarded64);
+    Passed {
+        numTests: passed,
+        discarded: clampedDiscarded,
+        seed: cfg.seed,
+    }
+} else {
+    let sz = computeSize(passed, targetTests, effMaxSize);
+    let trial = match prop {
+        Property(runTrial) -> runTrial(rng, sz, effMaxShrinks),
+    };
+    match trial {
+        TrialPass(r2) ->
+            quickCheckLoop(cfg, effCfg, prop, targetTests, effMaxSize, effMaxShrinks, maxDiscards64, passed + 1, discarded64, r2),
+        TrialDiscard(r2) ->
+            if (discarded64 >= maxDiscards64) {
+                let clampedDiscarded = if (discarded64 >= intToI64(2147483647)) 2147483647 else i64ToInt(discarded64) + 1;
+                GaveUp {
+                    numTests: passed,
+                    discarded: clampedDiscarded,
+                    seed: cfg.seed,
+                }
+            } else {
+                quickCheckLoop(cfg, effCfg, prop, targetTests, effMaxSize, effMaxShrinks, maxDiscards64, passed, discarded64 + intToI64(1), r2)
+            },
+        TrialFail { nextRng: _, reason, original, minimal, numShrinks } -> {
+            let safeShrinks = maxInt(0, numShrinks);
+            Failed {
+                numTests: passed + 1,
+                numShrinks: safeShrinks,
+                seed: cfg.seed,
+                config: effCfg,
+                reason: reason,
+                original: original,
+                minimal: minimal,
+            }
+        },
+    }
+}
+
 /// Run a `Property` with a custom `CheckConfig` (supporting custom `numTests`, `maxSize`, and `seed`).
-pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
+pub verified def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
     let targetTests = maxInt(1, cfg.numTests);
     let effMaxSize = clampSize(cfg.maxSize);
     let effMaxShrinks = maxInt(0, cfg.maxShrinks);
@@ -1118,70 +1208,18 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
     } else {
         targetTests64 * effDiscardRatio64
     };
-    let passed = cellNew(0);
-    let discarded64 = cellNew(intToI64(0));
-    let rng = cellNew(fromSeed(cfg.seed));
-    let outcome = cellNew(None);
-    while (cellGet(passed) < targetTests && match cellGet(outcome) { None -> true, Some(_) -> false }) {
-        let sz = computeSize(cellGet(passed), targetTests, effMaxSize);
-        let trial = match prop {
-            Property(runTrial) -> runTrial(cellGet(rng), sz, effMaxShrinks),
-        };
-        match trial {
-            TrialPass(r2) -> {
-                cellSet(rng, r2);
-                cellSet(passed, cellGet(passed) + 1)
-            },
-            TrialDiscard(r2) -> {
-                cellSet(rng, r2);
-                let d = cellGet(discarded64) + intToI64(1);
-                cellSet(discarded64, d);
-                if (d > maxDiscards64) {
-                    let clampedDiscarded = if (d > intToI64(2147483647)) 2147483647 else i64ToInt(d);
-                    cellSet(outcome, Some(GaveUp {
-                        numTests: cellGet(passed),
-                        discarded: clampedDiscarded,
-                        seed: cfg.seed,
-                    }))
-                } else ()
-            },
-            TrialFail { nextRng, reason, original, minimal, numShrinks } -> {
-                cellSet(rng, nextRng);
-                cellSet(outcome, Some(Failed {
-                    numTests: cellGet(passed) + 1,
-                    numShrinks: numShrinks,
-                    seed: cfg.seed,
-                    config: effCfg,
-                    reason: reason,
-                    original: original,
-                    minimal: minimal,
-                }))
-            },
-        }
-    };
-    match cellGet(outcome) {
-        Some(res) -> res,
-        None -> {
-            let d = cellGet(discarded64);
-            let clampedDiscarded = if (d > intToI64(2147483647)) 2147483647 else i64ToInt(d);
-            Passed {
-                numTests: cellGet(passed),
-                discarded: clampedDiscarded,
-                seed: cfg.seed,
-            }
-        },
-    }
+    quickCheckLoop(cfg, effCfg, prop, targetTests, effMaxSize, effMaxShrinks, maxDiscards64, 0, intToI64(0), fromSeed(cfg.seed))
 }
 
 /// Run a `Property` using `defaultConfig()`.
-pub def quickCheck(prop: Property): CheckResult =
+pub verified def quickCheck(prop: Property): CheckResult =
     quickCheckWith(defaultConfig(), prop)
 
 /// Format any 64-bit `Int64` seed as a valid, directly compilable Geisha expression.
 /// Values strictly inside `[-2147483647, 2147483647]` use `intToI64(n)`; wider values
 /// (including `-2147483648`, `2^50`, `INT64_MIN`, `INT64_MAX`) are emitted as a 3-chunk
 /// unsigned bitwise reconstruction using only small non-negative 32-bit literals.
-pub def formatSeedExpr(seed: Int64): String =
+pub verified def formatSeedExpr(seed: Int64): String =
     if (seed >= intToI64(-2147483647) && seed <= intToI64(2147483647)) {
         "intToI64(" + i64ToStr(seed) + ")"
     } else {
@@ -1191,7 +1229,7 @@ pub def formatSeedExpr(seed: Int64): String =
         "((intToI64(" + intToStr(p2) + ") << 42) | (intToI64(" + intToStr(p1) + ") << 21) | intToI64(" + intToStr(p0) + "))"
     }
 
-def formatReproduceConfig(cfg: CheckConfig): String = {
+verified def formatReproduceConfig(cfg: CheckConfig): String = {
     let base = defaultConfig();
     let e0 = "defaultConfig()";
     let e1 = if (cfg.numTests != base.numTests) {
@@ -1211,7 +1249,7 @@ def formatReproduceConfig(cfg: CheckConfig): String = {
 
 /// Format a `CheckResult` into a human-readable report including seed, configuration reproduction snippet,
 /// original counterexample, and minimal shrunk counterexample on failure.
-pub def formatCheckResult(name: String, res: CheckResult): String = match res {
+pub verified def formatCheckResult(name: String, res: CheckResult): String = match res {
     Passed { numTests, discarded, seed } ->
         if (discarded > 0) {
             "+++ OK, passed " + intToStr(numTests) + " tests (" + intToStr(discarded) + " discarded, seed=" + i64ToStr(seed) + "): " + name

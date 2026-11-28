@@ -516,5 +516,32 @@ def main(): Void = {
     assertTrue("quickcheck_default_pass", isPassed(quickCheck(forAll((x: Int) -> x + 0 == x))));
     assertTrue("quickcheck_default_fail", isFailed(quickCheck(forAll((x: Int) -> x == 0))));
 
+    // ========================================================================
+    // 5. Verified Contract & Boundary Regressions
+    // ========================================================================
+    assertEqInt("neg_count_samples", 0, listLen(genSamples(genPure(1), intToI64(1), -10, -5)));
+    assertEqInt("neg_len_list", 0, listLen(genSample(genListOfLen(-3, genPure(1)), intToI64(1), 5)));
+    assertEqInt("neg_size_string", 0, strLen(genSample(genString(), intToI64(1), -100)));
+    assertEqInt("shrink_empty_str", 0, listLen(shrink("")));
+    assertTrue("shrink_one_char_str", listLen(shrink("z")) > 0);
+    let intMinShrinks = shrink(-2147483647 - 1);
+    assertTrue("shrink_int_min_nonempty", listLen(intMinShrinks) > 0);
+    let clampedCfg = withMaxDiscardRatio(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 0), -5), -2), 0);
+    assertEqInt("cfg_clamped_num_tests", 1, clampedCfg.numTests);
+    assertEqInt("cfg_clamped_max_size", 0, clampedCfg.maxSize);
+    assertEqInt("cfg_clamped_max_shrinks", 0, clampedCfg.maxShrinks);
+    assertEqInt("cfg_clamped_discard_ratio", 1, clampedCfg.maxDiscardRatio);
+    let exactDiscardLimit = quickCheckWith(
+        withMaxDiscardRatio(withNumTests(defaultConfig(), 1), 1),
+        forAllOutcome((_: Int) -> propImply(false, () -> propBool(true)))
+    );
+    match exactDiscardLimit {
+        GaveUp { numTests, discarded, seed: _ } -> {
+            assertEqInt("exact_discard_tests", 0, numTests);
+            assertEqInt("exact_discard_count", 2, discarded)
+        },
+        _ -> assertTrue("exact_discard_must_give_up", false),
+    };
+
     printLn("quickcheck spec: all tests passed")
 }
