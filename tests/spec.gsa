@@ -542,6 +542,22 @@ def main(): Void = {
         },
         _ -> assertTrue("exact_discard_must_give_up", false),
     };
+    let deepShrinkRes = quickCheckWith(
+        withMaxShrinks(withNumTests(defaultConfig(), 1), 20000),
+        forAllGen(
+            genPure(20000),
+            (x: Int) -> if (x > 0) [x - 1] else Nil,
+            (x: Int) -> intToStr(x),
+            (_: Int) -> false
+        )
+    );
+    match deepShrinkRes {
+        Failed { numTests: _, numShrinks, minimal, seed: _, original: _, reason: _ } -> {
+            assertEqInt("deep_shrink_20000_steps", 20000, numShrinks);
+            assertEqStr("deep_shrink_20000_minimal", "0", minimal)
+        },
+        _ -> assertTrue("deep_shrink_must_fail", false),
+    };
 
     printLn("quickcheck spec: all tests passed")
 }

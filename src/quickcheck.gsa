@@ -1027,33 +1027,30 @@ verified def shrinkLoopRec(
     maxShrinks: Int
 ): (a, String)
     requires 0 <= steps
-    ensures cellGet(stepsCell) >= 0
-= {
-    let out =
-        if (steps >= maxShrinks) {
-            cellSet(stepsCell, steps);
-            (curVal, curReason)
-        } else {
-            let nextOpt = shrinkScanCands(shrinker(curVal), prop);
-            if (match nextOpt { None -> true, Some(_) -> false }) {
-                cellSet(stepsCell, steps);
-                (curVal, curReason)
-            } else {
-                let nextPair = match nextOpt {
-                    Some(pair) -> pair,
-                    None -> (curVal, curReason),
-                };
-                let (nextVal, nextReason) = nextPair;
-                let nextSteps = if (steps >= 2147483647) steps else steps + 1;
-                shrinkLoopRec(nextVal, nextReason, shrinker, prop, nextSteps, stepsCell, maxShrinks)
-            }
-        };
-    if (cellGet(stepsCell) < 0) {
-        cellSet(stepsCell, 0);
-        out
+= if (steps >= maxShrinks) {
+    cellSet(stepsCell, steps);
+    (curVal, curReason)
+} else {
+    let nextOpt = shrinkScanCands(shrinker(curVal), prop);
+    if (match nextOpt { None -> true, Some(_) -> false }) {
+        cellSet(stepsCell, steps);
+        (curVal, curReason)
     } else {
-        out
+        let nextPair = match nextOpt {
+            Some(pair) -> pair,
+            None -> (curVal, curReason),
+        };
+        let (nextVal, nextReason) = nextPair;
+        let nextSteps = if (steps >= 2147483647) steps else steps + 1;
+        shrinkLoopRec(nextVal, nextReason, shrinker, prop, nextSteps, stepsCell, maxShrinks)
     }
+}
+
+verified def finishShrinkSteps(stepsCell: Cell Int): Int
+    ensures r -> r >= 0
+= {
+    let s = cellGet(stepsCell);
+    if (s < 0) 0 else s
 }
 
 verified def shrinkLoop(
@@ -1063,9 +1060,8 @@ verified def shrinkLoop(
     prop: a -> PropOutcome,
     stepsCell: Cell Int,
     maxShrinks: Int
-): (a, String)
-    ensures cellGet(stepsCell) >= 0
-= shrinkLoopRec(curVal, curReason, shrinker, prop, 0, stepsCell, maxInt(0, maxShrinks))
+): (a, String) =
+    shrinkLoopRec(curVal, curReason, shrinker, prop, 0, stepsCell, maxInt(0, maxShrinks))
 
 /// Quantify a `PropOutcome`-returning property over an explicit generator, shrinker, and formatter.
 pub verified def forAllGenOutcome(
@@ -1087,7 +1083,7 @@ pub verified def forAllGenOutcome(
                     reason: minReason,
                     original: shower(val),
                     minimal: shower(minVal),
-                    numShrinks: cellGet(stepsCell),
+                    numShrinks: finishShrinkSteps(stepsCell),
                 }
             },
         }
