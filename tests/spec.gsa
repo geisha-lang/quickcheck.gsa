@@ -21,6 +21,7 @@ use std.option.{Option, Some, None, mapOption}
 use std.result.{Result, Ok, Err, mapResult}
 use std.list.{listLen, listRev, listAppend, listMap, listFold}
 use std.str.{intToStr, strContains}
+use std.buf.{bufNew, bufPushByte, bufToString}
 use std.control.{(<$>), (<*>), (>>=), pure}
 use sys.io.eprintLn
 use sys.proc.exit
@@ -143,6 +144,28 @@ def main(): Void = {
     let smallCross = genSamples(genChooseInt64(intToI64(-1), intToI64(9)), intToI64(42), 10, 1000);
     let smallNegOnes = listFold(smallCross, 0, (acc, x) -> if (x == intToI64(-1)) acc + 1 else acc);
     assertTrue("i64_small_cross_unbiased", smallNegOnes >= 50 && smallNegOnes <= 160);
+
+    // Regression: Show Char / Show String escape non-printable bytes as fixed 2-digit hex \xHH
+    assertEqStr("show_char_esc_hex", "'\\x1b'", show(intToChar(27)));
+    assertEqStr("show_char_dle_hex", "'\\x10'", show(intToChar(16)));
+    assertEqStr("show_char_nul_hex", "'\\x00'", show(intToChar(0)));
+    assertEqStr("show_char_del_hex", "'\\x7f'", show(intToChar(127)));
+    let rawBuf = bufNew();
+    bufPushByte(rawBuf, 27);
+    bufPushByte(rawBuf, 16);
+    bufPushByte(rawBuf, 127);
+    bufPushByte(rawBuf, 1);
+    assertEqStr("show_str_nonprint_hex", "\"\\x1b\\x10\\x7f\\x01\"", show(bufToString(rawBuf)));
+
+    // Regression: Arbitrary Int with large size (> 214748364) saturates wide bound instead of overflowing
+    let arbIntGen: Gen Int = arbitrary();
+    let bigSizeInts = genSamples(arbIntGen, intToI64(42), 300000000, 200);
+    let beyondBound = listFold(
+        bigSizeInts,
+        0,
+        (acc, x) -> if (x > 300000000 || x < -300000000) acc + 1 else acc
+    );
+    assertTrue("arb_int_large_size_wide_branch_no_overflow", beyondBound >= 5);
 
     // genOneOf & genElements
     let oneOfSamples = genSamples(genOneOf([genPure(10), genPure(20), genPure(30)]), intToI64(55), 10, 60);

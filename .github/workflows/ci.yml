@@ -89,6 +89,7 @@ jobs:
           geisha fmt --check src/quickcheck.gsa tests/spec.gsa
           geisha doc quickcheck >/dev/null
           geisha test
+          geisha test --release
           geisha --src-root src --target js -o /tmp/quickcheck_spec.mjs tests/spec.gsa
           node /tmp/quickcheck_spec.mjs
           geisha --src-root src --target wasm32 --opt z --strip -o /tmp/quickcheck_spec.wasm tests/spec.gsa
