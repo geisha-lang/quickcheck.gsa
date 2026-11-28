@@ -11,6 +11,7 @@ use quickcheck.{
     genListOfLen, genList, genNonEmptyList, genOption, genResult,
     genString, genStringOf,
     defaultConfig, withNumTests, withMaxSize, withSeed, withMaxShrinks,
+    withMaxDiscardRatio, formatSeedExpr,
     propBool, propExpect, propImply, propEq,
     forAll, forAllOutcome, forAllGen, forAllGenOutcome, forAllNoShrink,
     quickCheck, quickCheckWith, isPassed, isFailed,
@@ -211,8 +212,11 @@ def main(): Void = {
         _ -> assertTrue("shrink_int_pos_must_fail", false),
     };
 
-    // 3a-2. Regression: reproduction command preserves non-default maxSize=101, numTests, maxShrinks, seed
-    let customCfg = withSeed(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 50), 101), 20), intToI64(42));
+    // 3a-2. Regression: reproduction command preserves non-default maxSize=101, numTests, maxShrinks, maxDiscardRatio, seed
+    let customCfg = withSeed(
+        withMaxDiscardRatio(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 50), 101), 20), 1000),
+        intToI64(42)
+    );
     let failCustom = quickCheckWith(customCfg, forAll((n: Int) -> n < 50));
     match failCustom {
         Failed { numTests: _, numShrinks: _, seed: _, config, reason: _, original: _, minimal: _ } -> {
@@ -221,7 +225,7 @@ def main(): Void = {
                 "custom_cfg_repro_snippet",
                 strContains(
                     rep,
-                    "quickCheckWith(withSeed(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 50), 101), 20), intToI64(42)), prop)"
+                    "quickCheckWith(withSeed(withMaxDiscardRatio(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 50), 101), 20), 1000), intToI64(42)), prop)"
                 )
             );
             let repro2 = quickCheckWith(config, forAll((n: Int) -> n < 50));
@@ -229,6 +233,64 @@ def main(): Void = {
         },
         _ -> assertTrue("custom_cfg_must_fail", false),
     };
+
+    // 3a-3. Regression: 64-bit wide seeds emit valid compilable Geisha expressions
+    let seedPow50 = intToI64(1) << 50;
+    let seedI64Min = intToI64(1) << 63;
+    let seedI64Max = ((intToI64(1) << 62) - intToI64(1)) + (intToI64(1) << 62);
+    let seedI32Min = intToI64(-2147483647) - intToI64(1);
+    assertEqStr("seed_expr_small", "intToI64(42)", formatSeedExpr(intToI64(42)));
+    assertEqStr(
+        "seed_expr_pow50",
+        "((intToI64(256) << 42) | (intToI64(0) << 21) | intToI64(0))",
+        formatSeedExpr(seedPow50)
+    );
+    assertEqStr(
+        "seed_expr_i64_min",
+        "((intToI64(2097152) << 42) | (intToI64(0) << 21) | intToI64(0))",
+        formatSeedExpr(seedI64Min)
+    );
+    assertEqStr(
+        "seed_expr_i64_max",
+        "((intToI64(2097151) << 42) | (intToI64(2097151) << 21) | intToI64(2097151))",
+        formatSeedExpr(seedI64Max)
+    );
+    assertEqStr(
+        "seed_expr_i32_min",
+        "((intToI64(4194303) << 42) | (intToI64(2096128) << 21) | intToI64(0))",
+        formatSeedExpr(seedI32Min)
+    );
+    // Directly evaluate emitted expressions to verify exact round-trip values
+    assertTrue("seed_roundtrip_pow50", ((intToI64(256) << 42) | (intToI64(0) << 21) | intToI64(0)) == seedPow50);
+    assertTrue("seed_roundtrip_i64_min", ((intToI64(2097152) << 42) | (intToI64(0) << 21) | intToI64(0)) == seedI64Min);
+    assertTrue("seed_roundtrip_i64_max", ((intToI64(2097151) << 42) | (intToI64(2097151) << 21) | intToI64(2097151)) == seedI64Max);
+    assertTrue("seed_roundtrip_i32_min", ((intToI64(4194303) << 42) | (intToI64(2096128) << 21) | intToI64(0)) == seedI32Min);
+
+    let failWideSeed = quickCheckWith(withSeed(defaultConfig(), seedPow50), forAll((n: Int) -> n < 10));
+    match failWideSeed {
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal: _ } -> {
+            let wideRep = formatCheckResult("wide_seed_fail", failWideSeed);
+            assertTrue(
+                "wide_seed_report_uses_valid_expr",
+                strContains(wideRep, "withSeed(defaultConfig(), ((intToI64(256) << 42) | (intToI64(0) << 21) | intToI64(0)))")
+            )
+        },
+        _ -> assertTrue("wide_seed_must_fail", false),
+    };
+
+    // 3a-4. Regression: large maxDiscardRatio * numTests must not overflow 32-bit Int
+    let bigDiscardCfg = withSeed(withMaxDiscardRatio(withNumTests(defaultConfig(), 2), 1073741824), intToI64(42));
+    let discardCounter = cellNew(0);
+    let bigDiscardRes = quickCheckWith(
+        bigDiscardCfg,
+        forAllOutcome((n: Int) -> {
+            let c = cellGet(discardCounter);
+            cellSet(discardCounter, c + 1);
+            let _ = n;
+            propImply(c >= 5, () -> propBool(true))
+        })
+    );
+    assertTrue("big_discard_budget_no_overflow", isPassed(bigDiscardRes));
 
     // 3b. Int negative threshold -> shrinks to exact -5
     let failIntNeg = quickCheckWith(cfg, forAll((n: Int) -> n > -5));

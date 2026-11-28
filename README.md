@@ -54,7 +54,7 @@ def main(): Void = {
 | Generators | `Gen`, `runGen`, `genSample`, `genSamples`, `genPure`, `genMap`, `genAp`, `genBind`, `genZip`, `genZip3`, `genSized`, `genResize`, `genScale`, `genChooseInt`, `genChooseInt64`, `genBool`, `genChar`, `genAsciiAlpha`, `genAsciiAlphaNum`, `genAsciiPrintable`, `genOneOf`, `genElements`, `genFrequency`, `genSuchThat`, `genListOfLen`, `genList`, `genNonEmptyList`, `genOption`, `genResult`, `genString`, `genStringOf` |
 | Concepts | `Show` (`show`), `Arbitrary` (`arbitrary`), `Shrink` (`shrink`) |
 | Properties | `Property`, `PropOutcome`, `propBool`, `propExpect`, `propImply`, `propEq`, `forAll`, `forAllOutcome`, `forAllGen`, `forAllGenOutcome`, `forAllNoShrink` |
-| Runner & Config | `CheckConfig`, `defaultConfig`, `randomConfig`, `withNumTests`, `withMaxSize`, `withSeed`, `withMaxShrinks`, `CheckResult`, `quickCheck`, `quickCheckWith`, `isPassed`, `isFailed`, `formatCheckResult`, `assertQuickCheck`, `assertQuickCheckWith` |
+| Runner & Config | `CheckConfig`, `defaultConfig`, `randomConfig`, `withNumTests`, `withMaxSize`, `withSeed`, `withMaxShrinks`, `withMaxDiscardRatio`, `formatSeedExpr`, `CheckResult`, `quickCheck`, `quickCheckWith`, `isPassed`, `isFailed`, `formatCheckResult`, `assertQuickCheck`, `assertQuickCheckWith` |
 
 ## Development
 

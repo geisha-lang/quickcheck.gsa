@@ -912,6 +912,16 @@ pub def withMaxShrinks(cfg: CheckConfig, maxShrinks: Int): CheckConfig =
         maxDiscardRatio: cfg.maxDiscardRatio,
     }
 
+/// Return a copy of `cfg` with a custom maximum discard-to-test ratio.
+pub def withMaxDiscardRatio(cfg: CheckConfig, ratio: Int): CheckConfig =
+    CheckConfig {
+        numTests: cfg.numTests,
+        maxSize: cfg.maxSize,
+        seed: cfg.seed,
+        maxShrinks: cfg.maxShrinks,
+        maxDiscardRatio: maxInt(1, ratio),
+    }
+
 /// Outcome of evaluating a property on a single generated input.
 pub data PropOutcome {
     PropPass,
@@ -1092,9 +1102,15 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
         maxShrinks: effMaxShrinks,
         maxDiscardRatio: effDiscardRatio,
     };
-    let maxDiscards = targetTests * effDiscardRatio;
+    let targetTests64 = intToI64(targetTests);
+    let effDiscardRatio64 = intToI64(effDiscardRatio);
+    let maxDiscards64 = if (effDiscardRatio64 > intToI64(0) && targetTests64 > int64Max() / effDiscardRatio64) {
+        int64Max()
+    } else {
+        targetTests64 * effDiscardRatio64
+    };
     let passed = cellNew(0);
-    let discarded = cellNew(0);
+    let discarded64 = cellNew(intToI64(0));
     let rng = cellNew(fromSeed(cfg.seed));
     let outcome = cellNew(None);
     while (cellGet(passed) < targetTests && match cellGet(outcome) { None -> true, Some(_) -> false }) {
@@ -1109,12 +1125,13 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
             },
             TrialDiscard(r2) -> {
                 cellSet(rng, r2);
-                let d = cellGet(discarded) + 1;
-                cellSet(discarded, d);
-                if (d > maxDiscards) {
+                let d = cellGet(discarded64) + intToI64(1);
+                cellSet(discarded64, d);
+                if (d > maxDiscards64) {
+                    let clampedDiscarded = if (d > intToI64(2147483647)) 2147483647 else i64ToInt(d);
                     cellSet(outcome, Some(GaveUp {
                         numTests: cellGet(passed),
-                        discarded: d,
+                        discarded: clampedDiscarded,
                         seed: cfg.seed,
                     }))
                 } else ()
@@ -1135,10 +1152,14 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
     };
     match cellGet(outcome) {
         Some(res) -> res,
-        None -> Passed {
-            numTests: cellGet(passed),
-            discarded: cellGet(discarded),
-            seed: cfg.seed,
+        None -> {
+            let d = cellGet(discarded64);
+            let clampedDiscarded = if (d > intToI64(2147483647)) 2147483647 else i64ToInt(d);
+            Passed {
+                numTests: cellGet(passed),
+                discarded: clampedDiscarded,
+                seed: cfg.seed,
+            }
         },
     }
 }
@@ -1146,6 +1167,20 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
 /// Run a `Property` using `defaultConfig()`.
 pub def quickCheck(prop: Property): CheckResult =
     quickCheckWith(defaultConfig(), prop)
+
+/// Format any 64-bit `Int64` seed as a valid, directly compilable Geisha expression.
+/// Values strictly inside `[-2147483647, 2147483647]` use `intToI64(n)`; wider values
+/// (including `-2147483648`, `2^50`, `INT64_MIN`, `INT64_MAX`) are emitted as a 3-chunk
+/// unsigned bitwise reconstruction using only small non-negative 32-bit literals.
+pub def formatSeedExpr(seed: Int64): String =
+    if (seed >= intToI64(-2147483647) && seed <= intToI64(2147483647)) {
+        "intToI64(" + i64ToStr(seed) + ")"
+    } else {
+        let p2 = i64ToInt((seed >>> 42) & intToI64(4194303));
+        let p1 = i64ToInt((seed >>> 21) & intToI64(2097151));
+        let p0 = i64ToInt(seed & intToI64(2097151));
+        "((intToI64(" + intToStr(p2) + ") << 42) | (intToI64(" + intToStr(p1) + ") << 21) | intToI64(" + intToStr(p0) + "))"
+    }
 
 def formatReproduceConfig(cfg: CheckConfig): String = {
     let base = defaultConfig();
@@ -1159,12 +1194,10 @@ def formatReproduceConfig(cfg: CheckConfig): String = {
     let e3 = if (cfg.maxShrinks != base.maxShrinks) {
         "withMaxShrinks(" + e2 + ", " + intToStr(cfg.maxShrinks) + ")"
     } else e2;
-    let seedExpr = if (cfg.seed >= intToI64(intMin()) && cfg.seed <= intToI64(2147483647)) {
-        "intToI64(" + i64ToStr(cfg.seed) + ")"
-    } else {
-        i64ToStr(cfg.seed)
-    };
-    "withSeed(" + e3 + ", " + seedExpr + ")"
+    let e4 = if (cfg.maxDiscardRatio != base.maxDiscardRatio) {
+        "withMaxDiscardRatio(" + e3 + ", " + intToStr(cfg.maxDiscardRatio) + ")"
+    } else e3;
+    "withSeed(" + e4 + ", " + formatSeedExpr(cfg.seed) + ")"
 }
 
 /// Format a `CheckResult` into a human-readable report including seed, configuration reproduction snippet,
