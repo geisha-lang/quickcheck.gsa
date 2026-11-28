@@ -155,45 +155,46 @@ pub def genChooseInt(lo: Int, hi: Int): Gen Int =
         }
     )
 
+def u64Le(a: Int64, b: Int64): Bool = {
+    let signBit = intToI64(1) << 63;
+    (a ^ signBit) <= (b ^ signBit)
+}
+
+def u64MaskFor(diff: Int64): Int64 = {
+    let m1 = diff | (diff >>> 1);
+    let m2 = m1 | (m1 >>> 2);
+    let m3 = m2 | (m2 >>> 4);
+    let m4 = m3 | (m3 >>> 8);
+    let m5 = m4 | (m4 >>> 16);
+    m5 | (m5 >>> 32)
+}
+
 /// Generate a uniformly distributed `Int64` in the inclusive range `[lo, hi]`.
+/// Uses unbiased 64-bit unsigned bitmask rejection sampling across the entire `Int64` domain.
 pub def genChooseInt64(lo: Int64, hi: Int64): Gen Int64 =
     Gen((rng, _) ->
         if (hi <= lo) {
             let (_, r2) = nextI64(rng);
             (lo, r2)
         } else {
-            let zero = intToI64(0);
-            let one = intToI64(1);
-            let sameSide = (lo >= zero && hi >= zero) || (lo <= zero && hi <= zero);
-            if (sameSide) {
-                let diff = hi - lo;
-                let maxPos = (one << 62) - one + (one << 62);
-                if (diff == maxPos) {
-                    let (v, r2) = nextI64(rng);
-                    (lo + (v >>> 1), r2)
-                } else {
-                    let span = diff + one;
-                    let (v, r2) = nextI64(rng);
-                    let pos = v >>> 1;
-                    (lo + (pos % span), r2)
-                }
+            let diff = hi - lo;
+            if (diff == intToI64(-1)) {
+                nextI64(rng)
             } else {
-                // Range straddles 0: choose side or fallback to bounded span when small
-                let negCount = zero - lo;
-                let posCount = hi + one;
-                if (negCount > zero && posCount > zero && negCount < (one << 61) && posCount < (one << 61)) {
-                    let span = negCount + posCount;
-                    let (v, r2) = nextI64(rng);
-                    let off = (v >>> 1) % span;
-                    (lo + off, r2)
-                } else {
-                    let (pickNeg, r1) = nextBool(rng);
-                    if (pickNeg) {
-                        runGen(genChooseInt64(lo, intToI64(-1)), r1, 0)
-                    } else {
-                        runGen(genChooseInt64(zero, hi), r1, 0)
-                    }
-                }
+                let mask = u64MaskFor(diff);
+                let curRng = cellNew(rng);
+                let out = cellNew(intToI64(0));
+                let done = cellNew(false);
+                while (!cellGet(done)) {
+                    let (v, r2) = nextI64(cellGet(curRng));
+                    cellSet(curRng, r2);
+                    let cand = v & mask;
+                    if (u64Le(cand, diff)) {
+                        cellSet(out, lo + cand);
+                        cellSet(done, true)
+                    } else ()
+                };
+                (cellGet(out), cellGet(curRng))
             }
         }
     )
@@ -251,28 +252,40 @@ pub def genElements(xs: List a): Gen a =
         }
     })
 
-def sumWeights(weighted: List (Int, Gen a), acc: Int): Int = match weighted {
-    Nil -> acc,
-    Cons((w, _), rest) -> sumWeights(rest, acc + maxInt(0, w)),
+def int64Max(): Int64 = {
+    let half = intToI64(1) << 62;
+    (half - intToI64(1)) + half
 }
 
-def pickWeighted(weighted: List (Int, Gen a), target: Int): Option (Gen a) = match weighted {
+def sumWeights(weighted: List (Int, Gen a), acc: Int64): Int64 = match weighted {
+    Nil -> acc,
+    Cons((w, _), rest) -> {
+        let eff = intToI64(maxInt(0, w));
+        if (acc > int64Max() - eff) {
+            panicGen("genFrequency total weight overflows Int64")
+        } else {
+            sumWeights(rest, acc + eff)
+        }
+    },
+}
+
+def pickWeighted(weighted: List (Int, Gen a), target: Int64): Option (Gen a) = match weighted {
     Nil -> None,
     Cons((w, g), rest) -> {
-        let eff = maxInt(0, w);
-        if (eff > 0 && target < eff) Some(g)
+        let eff = intToI64(maxInt(0, w));
+        if (eff > intToI64(0) && target < eff) Some(g)
         else pickWeighted(rest, target - eff)
     },
 }
 
-/// Pick a generator according to positive integer weights.
+/// Pick a generator according to positive integer weights (summed in `Int64` to prevent 32-bit overflow).
 pub def genFrequency(weighted: List (Int, Gen a)): Gen a =
     Gen((rng, sz) -> {
-        let total = sumWeights(weighted, 0);
-        if (total <= 0) {
+        let total = sumWeights(weighted, intToI64(0));
+        if (total <= intToI64(0)) {
             panicGen("genFrequency requires at least one positive weight")
         } else {
-            let (pick, r1) = nextInt(rng, total);
+            let (pick, r1) = runGen(genChooseInt64(intToI64(0), total - intToI64(1)), rng, sz);
             match pickWeighted(weighted, pick) {
                 Some(g) -> runGen(g, r1, sz),
                 None -> panicGen("genFrequency weight selection failed"),
@@ -1038,6 +1051,7 @@ pub data CheckResult {
         numTests: Int,
         numShrinks: Int,
         seed: Int64,
+        config: CheckConfig,
         reason: String,
         original: String,
         minimal: String,
@@ -1052,7 +1066,7 @@ pub def isPassed(res: CheckResult): Bool = match res {
 
 /// Return `true` if `res` is `Failed`.
 pub def isFailed(res: CheckResult): Bool = match res {
-    Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal: _ } -> true,
+    Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal: _ } -> true,
     _ -> false,
 }
 
@@ -1068,15 +1082,25 @@ def computeSize(testIndex: Int, numTests: Int, maxSize: Int): Int =
 /// Run a `Property` with a custom `CheckConfig` (supporting custom `numTests`, `maxSize`, and `seed`).
 pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
     let targetTests = maxInt(1, cfg.numTests);
-    let maxDiscards = targetTests * maxInt(1, cfg.maxDiscardRatio);
+    let effMaxSize = clampSize(cfg.maxSize);
+    let effMaxShrinks = maxInt(0, cfg.maxShrinks);
+    let effDiscardRatio = maxInt(1, cfg.maxDiscardRatio);
+    let effCfg = CheckConfig {
+        numTests: targetTests,
+        maxSize: effMaxSize,
+        seed: cfg.seed,
+        maxShrinks: effMaxShrinks,
+        maxDiscardRatio: effDiscardRatio,
+    };
+    let maxDiscards = targetTests * effDiscardRatio;
     let passed = cellNew(0);
     let discarded = cellNew(0);
     let rng = cellNew(fromSeed(cfg.seed));
     let outcome = cellNew(None);
     while (cellGet(passed) < targetTests && match cellGet(outcome) { None -> true, Some(_) -> false }) {
-        let sz = computeSize(cellGet(passed), targetTests, cfg.maxSize);
+        let sz = computeSize(cellGet(passed), targetTests, effMaxSize);
         let trial = match prop {
-            Property(runTrial) -> runTrial(cellGet(rng), sz, cfg.maxShrinks),
+            Property(runTrial) -> runTrial(cellGet(rng), sz, effMaxShrinks),
         };
         match trial {
             TrialPass(r2) -> {
@@ -1101,6 +1125,7 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
                     numTests: cellGet(passed) + 1,
                     numShrinks: numShrinks,
                     seed: cfg.seed,
+                    config: effCfg,
                     reason: reason,
                     original: original,
                     minimal: minimal,
@@ -1122,8 +1147,28 @@ pub def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult = {
 pub def quickCheck(prop: Property): CheckResult =
     quickCheckWith(defaultConfig(), prop)
 
-/// Format a `CheckResult` into a human-readable report including seed, original counterexample,
-/// and minimal shrunk counterexample on failure.
+def formatReproduceConfig(cfg: CheckConfig): String = {
+    let base = defaultConfig();
+    let e0 = "defaultConfig()";
+    let e1 = if (cfg.numTests != base.numTests) {
+        "withNumTests(" + e0 + ", " + intToStr(cfg.numTests) + ")"
+    } else e0;
+    let e2 = if (cfg.maxSize != base.maxSize) {
+        "withMaxSize(" + e1 + ", " + intToStr(cfg.maxSize) + ")"
+    } else e1;
+    let e3 = if (cfg.maxShrinks != base.maxShrinks) {
+        "withMaxShrinks(" + e2 + ", " + intToStr(cfg.maxShrinks) + ")"
+    } else e2;
+    let seedExpr = if (cfg.seed >= intToI64(intMin()) && cfg.seed <= intToI64(2147483647)) {
+        "intToI64(" + i64ToStr(cfg.seed) + ")"
+    } else {
+        i64ToStr(cfg.seed)
+    };
+    "withSeed(" + e3 + ", " + seedExpr + ")"
+}
+
+/// Format a `CheckResult` into a human-readable report including seed, configuration reproduction snippet,
+/// original counterexample, and minimal shrunk counterexample on failure.
 pub def formatCheckResult(name: String, res: CheckResult): String = match res {
     Passed { numTests, discarded, seed } ->
         if (discarded > 0) {
@@ -1133,13 +1178,13 @@ pub def formatCheckResult(name: String, res: CheckResult): String = match res {
         },
     GaveUp { numTests, discarded, seed } ->
         "*** Gave up! " + name + " (passed " + intToStr(numTests) + " tests, " + intToStr(discarded) + " discarded, seed=" + i64ToStr(seed) + ")",
-    Failed { numTests, numShrinks, seed, reason, original, minimal } ->
+    Failed { numTests, numShrinks, seed, config, reason, original, minimal } ->
         "*** Failed! " + name
         + " (after " + intToStr(numTests) + " tests and " + intToStr(numShrinks) + " shrinks, seed=" + i64ToStr(seed) + "):\n"
         + "  reason:    " + reason + "\n"
         + "  minimal:   " + minimal + "\n"
         + "  original:  " + original + "\n"
-        + "  reproduce: quickCheckWith(withSeed(defaultConfig(), " + i64ToStr(seed) + "), prop)",
+        + "  reproduce: quickCheckWith(" + formatReproduceConfig(config) + ", prop)",
 }
 
 /// Run `quickCheckWith(cfg, prop)` and exit with code `1` (printing a formatted report to stderr)

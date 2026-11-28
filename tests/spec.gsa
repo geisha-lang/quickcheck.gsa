@@ -121,6 +121,28 @@ def main(): Void = {
     let ones = listFold(freqSamples, 0, (acc, x) -> if (x == 1) acc + 1 else acc);
     assertTrue("freq_weighted_heavy", ones >= 230 && ones < 300);
 
+    // Regression: genFrequency must sum weights in Int64 without 32-bit Int overflow
+    let hugeFreqGen = genFrequency([(2147483647, genPure(1)), (1, genPure(2))]);
+    let hugeFreqSamples = genSamples(hugeFreqGen, intToI64(42), 10, 64);
+    assertEqInt("huge_freq_count", 64, listLen(hugeFreqSamples));
+    let hugeFreqOnes = listFold(hugeFreqSamples, 0, (acc, x) -> if (x == 1) acc + 1 else acc);
+    assertTrue("huge_freq_valid", hugeFreqOnes >= 60);
+
+    // Regression: genChooseInt64 asymmetric cross-zero range [-1, 2^62] must be unbiased
+    let hi62 = intToI64(1) << 62;
+    let crossZeroSamples = genSamples(genChooseInt64(intToI64(-1), hi62), intToI64(42), 10, 256);
+    let negOneCount = listFold(crossZeroSamples, 0, (acc, x) -> if (x == intToI64(-1)) acc + 1 else acc);
+    let largePosCount = listFold(crossZeroSamples, 0, (acc, x) -> if (x > (intToI64(1) << 60)) acc + 1 else acc);
+    let inBounds64 = listFold(crossZeroSamples, true, (ok, x) -> ok && x >= intToI64(-1) && x <= hi62);
+    assertTrue("i64_cross_zero_in_bounds", inBounds64);
+    assertTrue("i64_cross_zero_no_neg_bias", negOneCount <= 5);
+    assertTrue("i64_cross_zero_has_large_pos", largePosCount >= 100);
+
+    // Small asymmetric cross-zero range [-1, 9]: -1 should occur ~10% of the time, not ~50%
+    let smallCross = genSamples(genChooseInt64(intToI64(-1), intToI64(9)), intToI64(42), 10, 1000);
+    let smallNegOnes = listFold(smallCross, 0, (acc, x) -> if (x == intToI64(-1)) acc + 1 else acc);
+    assertTrue("i64_small_cross_unbiased", smallNegOnes >= 50 && smallNegOnes <= 160);
+
     // genOneOf & genElements
     let oneOfSamples = genSamples(genOneOf([genPure(10), genPure(20), genPure(30)]), intToI64(55), 10, 60);
     let elemSamples = genSamples(genElements([10, 20, 30]), intToI64(55), 10, 60);
@@ -169,7 +191,7 @@ def main(): Void = {
     // 3a. Int positive threshold -> shrinks to exact 10
     let failIntPos = quickCheckWith(cfg, forAll((n: Int) -> n < 10));
     match failIntPos {
-        Failed { numTests, numShrinks, seed, reason, original, minimal } -> {
+        Failed { numTests, numShrinks, seed, config, reason, original, minimal } -> {
             assertEqStr("shrink_int_pos_min", "10", minimal);
             assertTrue("shrink_int_pos_tests", numTests >= 1);
             assertEqStr("shrink_int_pos_seed", "42", show(seed));
@@ -178,8 +200,10 @@ def main(): Void = {
             assertTrue("report_has_minimal", strContains(report, "minimal:   10"));
             assertTrue("report_has_original", strContains(report, "original:  " + original));
             assertTrue("report_has_reproduce", strContains(report, "reproduce:"));
-            // Exact seed reproduction
-            let repro = quickCheckWith(withSeed(cfg, seed), forAll((n: Int) -> n < 10));
+            assertTrue("report_has_num_tests", strContains(report, "withNumTests(defaultConfig(), 200)"));
+            assertTrue("report_has_max_size", strContains(report, "withMaxSize("));
+            // Exact seed + config reproduction
+            let repro = quickCheckWith(config, forAll((n: Int) -> n < 10));
             assertEqStr("seed_repro_fail_report", report, formatCheckResult("int_lt_10", repro));
             let _ = (numShrinks, reason);
             ()
@@ -187,10 +211,29 @@ def main(): Void = {
         _ -> assertTrue("shrink_int_pos_must_fail", false),
     };
 
+    // 3a-2. Regression: reproduction command preserves non-default maxSize=101, numTests, maxShrinks, seed
+    let customCfg = withSeed(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 50), 101), 20), intToI64(42));
+    let failCustom = quickCheckWith(customCfg, forAll((n: Int) -> n < 50));
+    match failCustom {
+        Failed { numTests: _, numShrinks: _, seed: _, config, reason: _, original: _, minimal: _ } -> {
+            let rep = formatCheckResult("custom_cfg_repro", failCustom);
+            assertTrue(
+                "custom_cfg_repro_snippet",
+                strContains(
+                    rep,
+                    "quickCheckWith(withSeed(withMaxShrinks(withMaxSize(withNumTests(defaultConfig(), 50), 101), 20), intToI64(42)), prop)"
+                )
+            );
+            let repro2 = quickCheckWith(config, forAll((n: Int) -> n < 50));
+            assertEqStr("custom_cfg_repro_exact", rep, formatCheckResult("custom_cfg_repro", repro2))
+        },
+        _ -> assertTrue("custom_cfg_must_fail", false),
+    };
+
     // 3b. Int negative threshold -> shrinks to exact -5
     let failIntNeg = quickCheckWith(cfg, forAll((n: Int) -> n > -5));
     match failIntNeg {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_int_neg_min", "-5", minimal),
         _ -> assertTrue("shrink_int_neg_must_fail", false),
     };
@@ -198,7 +241,7 @@ def main(): Void = {
     // 3c. Bool -> shrinks/fails at true
     let failBool = quickCheckWith(cfg, forAll((b: Bool) -> !b));
     match failBool {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_bool_min", "true", minimal),
         _ -> assertTrue("shrink_bool_must_fail", false),
     };
@@ -206,7 +249,7 @@ def main(): Void = {
     // 3d. String -> length < 3 fails and shrinks to "\"aaa\""
     let failStr = quickCheckWith(cfg, forAll((s: String) -> strLen(s) < 3));
     match failStr {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_str_min", "\"aaa\"", minimal),
         _ -> assertTrue("shrink_str_must_fail", false),
     };
@@ -214,17 +257,17 @@ def main(): Void = {
     // 3e. List Int -> length < 2 fails and shrinks to "[0, 0]"
     let failListLen = quickCheckWith(cfg, forAll((xs: List Int) -> listLen(xs) < 2));
     match failListLen {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_list_len_min", "[0, 0]", minimal),
         _ -> assertTrue("shrink_list_len_must_fail", false),
     };
 
-    // 3f. List Int -> no duplicates fails and shrinks to a 2-element duplicate pair
+    // 3f. List Int -> no duplicates fails and shrinks to "[0, 0]"
     let dupCfg = withSeed(withMaxSize(withNumTests(defaultConfig(), 300), 15), intToI64(7));
     let failDup = quickCheckWith(dupCfg, forAll((xs: List Int) -> !hasDuplicateInt(xs)));
     match failDup {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original, minimal } -> {
-            assertEqStr("shrink_list_dup_min", "[1, 1]", minimal);
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original, minimal } -> {
+            assertEqStr("shrink_list_dup_min", "[0, 0]", minimal);
             assertTrue("shrink_list_dup_shorter_or_eq", strLen(minimal) <= strLen(original))
         },
         _ -> assertTrue("shrink_list_dup_must_fail", false),
@@ -236,7 +279,7 @@ def main(): Void = {
         Some(x) -> x < 5,
     }));
     match failOpt {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_opt_min", "Some(5)", minimal),
         _ -> assertTrue("shrink_opt_must_fail", false),
     };
@@ -247,7 +290,7 @@ def main(): Void = {
         Err(_) -> true,
     }));
     match failRes {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_res_min", "Ok(1)", minimal),
         _ -> assertTrue("shrink_res_must_fail", false),
     };
@@ -258,7 +301,7 @@ def main(): Void = {
         !(a > 2 && b > 3)
     }));
     match failPair {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_pair_min", "(3, 4)", minimal),
         _ -> assertTrue("shrink_pair_must_fail", false),
     };
@@ -269,7 +312,7 @@ def main(): Void = {
         !(b && n > 3 && listLen(xs) >= 1)
     }));
     match failTriple {
-        Failed { numTests: _, numShrinks: _, seed: _, reason: _, original: _, minimal } ->
+        Failed { numTests: _, numShrinks: _, seed: _, config: _, reason: _, original: _, minimal } ->
             assertEqStr("shrink_triple_min", "(4, true, [0])", minimal),
         _ -> assertTrue("shrink_triple_must_fail", false),
     };
