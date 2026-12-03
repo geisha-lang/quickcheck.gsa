@@ -1,4 +1,4 @@
-// Pure-Geisha Property-Based Testing & Shrinking Library (`quickcheck`)
+// Pure-Sidra Property-Based Testing & Shrinking Library (`quickcheck`)
 
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
@@ -103,7 +103,7 @@ pub verified def genBind(ga: Gen a, k: a -> Gen b): Gen b =
     })
 
 pub instance Functor Gen {
-    def fmap(f, g) = genMap(f, g)
+    def fmap(g, f) = genMap(f, g)
 }
 
 pub instance Applicative Gen {
@@ -433,12 +433,8 @@ verified def pushEscapedByte(buf: std.buf.StringBuf, b: Int, quoteByte: Int): Vo
         bufPushByte(buf, hexDigitByte(u & 15))
     }
 
-pub instance Show Int {
+instance Show Int {
     def show(n) = intToStr(n)
-}
-
-pub instance Show Int64 {
-    def show(n) = i64ToStr(n)
 }
 
 pub instance Show Bool {
@@ -523,14 +519,6 @@ pub instance Arbitrary Int {
                 (2, genElements([0, 1, -1, bound, 0 - bound])),
                 (1, genChooseInt(0 - wideBound, wideBound)),
             ])
-        })
-}
-
-pub instance Arbitrary Int64 {
-    def arbitrary() =
-        genSized((sz) -> {
-            let b = intToI64(clampSize(sz));
-            genChooseInt64(intToI64(0) - b, b)
         })
 }
 
@@ -820,10 +808,6 @@ verified def shrinkListWith(xs: List a, shrinkElem: a -> List a): List (List a) 
 
 pub instance Shrink Int {
     def shrink(n) = shrinkIntVal(n)
-}
-
-pub instance Shrink Int64 {
-    def shrink(n) = shrinkInt64Val(n)
 }
 
 pub instance Shrink Bool {
@@ -1236,7 +1220,7 @@ pub verified def quickCheckWith(cfg: CheckConfig, prop: Property): CheckResult =
 pub verified def quickCheck(prop: Property): CheckResult =
     quickCheckWith(defaultConfig(), prop)
 
-/// Format any 64-bit `Int64` seed as a valid, directly compilable Geisha expression.
+/// Format any 64-bit `Int64` seed as a valid, directly compilable Sidra expression.
 /// Values strictly inside `[-2147483647, 2147483647]` use `intToI64(n)`; wider values
 /// (including `-2147483648`, `2^50`, `INT64_MIN`, `INT64_MAX`) are emitted as a 3-chunk
 /// unsigned bitwise reconstruction using only small non-negative 32-bit literals.

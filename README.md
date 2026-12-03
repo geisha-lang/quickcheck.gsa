@@ -1,6 +1,6 @@
-# quickcheck.gsa
+# quickcheck.sdr
 
-Pure-Geisha property-based testing and automatic shrinking library for `native`, `wasm32`, `js`, and `ios`.
+Pure-Sidra property-based testing and automatic shrinking library for `native`, `wasm32`, `js`, and `ios`.
 
 ## Highlights
 
@@ -11,16 +11,16 @@ Pure-Geisha property-based testing and automatic shrinking library for `native`,
 
 ## Installation
 
-Add `quickcheck` to your `geisha.toml`:
+Add `quickcheck` to your `sidra.toml`:
 
 ```toml
 [deps]
-quickcheck = { git = "github.com/geisha-lang/quickcheck.gsa", version = "0.1.0" }
+quickcheck = { git = "github.com/sidra-lang/quickcheck.sdr", version = "0.1.0" }
 ```
 
 ## Quick Example
 
-```geisha
+```sidra
 use quickcheck.{
     show, forAll, quickCheck, quickCheckWith, assertQuickCheck,
     defaultConfig, withNumTests, withMaxSize, withSeed,
@@ -59,7 +59,7 @@ def main(): Void = {
 ## Development
 
 ```sh
-geisha check
-geisha doc quickcheck
-geisha test
+sidra check
+sidra doc quickcheck
+sidra test
 ```

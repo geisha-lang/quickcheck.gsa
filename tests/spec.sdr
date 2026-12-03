@@ -257,7 +257,7 @@ def main(): Void = {
         _ -> assertTrue("custom_cfg_must_fail", false),
     };
 
-    // 3a-3. Regression: 64-bit wide seeds emit valid compilable Geisha expressions
+    // 3a-3. Regression: 64-bit wide seeds emit valid compilable Sidra expressions
     let seedPow50 = intToI64(1) << 50;
     let seedI64Min = intToI64(1) << 63;
     let seedI64Max = ((intToI64(1) << 62) - intToI64(1)) + (intToI64(1) << 62);
